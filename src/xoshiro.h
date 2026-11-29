@@ -2,6 +2,7 @@
 #define XOSHIRO256PLUSPLUS_H
 
 #include <stdint.h>
+#include <Rinternals.h>
 
 // Structure for seeding states
 typedef struct {
@@ -23,5 +24,8 @@ double xoshiro_uniform(xoshiro256_state* state);
 
 // Seed from the clock time, process ID, and a per-process counter
 uint64_t random_seed(void);
+
+// Seed from R (0 = clock time, process ID, and a per-process counter)
+uint64_t seed_from_r(SEXP r_seed);
 
 #endif /* XOSHIRO256PLUSPLUS_H */

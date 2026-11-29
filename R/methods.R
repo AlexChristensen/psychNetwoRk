@@ -102,6 +102,66 @@ summary.pn_fit <- function(object, ...)
 
 }
 
+# pn_sbm ----
+
+# Print `pn_sbm` (`estimate_sbm`)
+# Updated 28.11.2026
+#' @export
+print.pn_sbm <- function(x, ...)
+{
+
+  # Number of blocks
+  blocks <- max(x$membership)
+
+  # Header
+  pn_header("Stochastic Block Model Estimate")
+
+  cat(sprintf("%-24s%d\n", "Nodes:", length(x$membership)))
+  cat(sprintf("%-24s%d\n", "Blocks:", blocks))
+  cat(
+    sprintf("%-24s", "Nodes per block:"),
+    paste(tabulate(x$membership, nbins = blocks), collapse = ", "), "\n", sep = ""
+  )
+  cat(sprintf("%-24s%.3f\n", "Log-likelihood:", x$loglik))
+  cat(
+    sprintf(
+      "%-24s%d of %d\n", "Starts reaching it:",
+      sum(x$start_logliks >= x$loglik - 1e-08), length(x$start_logliks)
+    )
+  )
+
+  # Edge probabilities
+  pn_section("Edge probability")
+  cat(sprintf("  %-22s%.3f\n", "Within blocks:", x$edge_probability[["within"]]))
+  cat(sprintf("  %-22s%.3f\n", "Between blocks:", x$edge_probability[["between"]]))
+
+  # Return input invisibly
+  invisible(x)
+
+}
+
+# Summary `pn_sbm`
+# Updated 28.11.2026
+#' @export
+summary.pn_sbm <- function(object, ...)
+{
+
+  # Overview
+  print.pn_sbm(object)
+
+  # Edge weights
+  pn_section("Weibull parameters of edge weights")
+  print(round(object$weibull, 3))
+
+  # Block membership
+  pn_section("Membership")
+  print(object$membership)
+
+  # Return input invisibly
+  invisible(object)
+
+}
+
 # Shared helpers ----
 
 #' @noRd

@@ -1,5 +1,12 @@
 Version 0.1.0
 
+o NEW: `estimate_sbm()` estimates the block membership of a weighted network
+  with a known number of blocks, using a two-part block model (edge existence
+  and Weibull edge weights, each with one set of parameters within and one
+  between blocks) fitted by multi-start classification EM with a local search.
+  It is written in C, runs on a single thread, and returns class `"pn_sbm"`
+  with `print()` and `summary()` methods
+
 o CHANGE: `simulate_sbm()` and `simulate_smallworld()` output now matches
   `simulate_factors()` in {latentFactoR}: `data`, `population_correlation`, and
   `parameters`. The population correlation matrix (previously `population$R`) is
