@@ -105,7 +105,7 @@ summary.pn_fit <- function(object, ...)
 # pn_sbm ----
 
 # Print `pn_sbm` (`estimate_sbm`)
-# Updated 28.11.2026
+# Updated 30.11.2026
 #' @export
 print.pn_sbm <- function(x, ...)
 {
@@ -122,18 +122,23 @@ print.pn_sbm <- function(x, ...)
     sprintf("%-24s", "Nodes per block:"),
     paste(tabulate(x$membership, nbins = blocks), collapse = ", "), "\n", sep = ""
   )
+  cat(
+    sprintf(
+      "%-24s%s\n", "Assortative:",
+      swiftelse(x$assortative, "required", "not required")
+    )
+  )
   cat(sprintf("%-24s%.3f\n", "Log-likelihood:", x$loglik))
   cat(
     sprintf(
       "%-24s%d of %d\n", "Starts reaching it:",
-      sum(x$start_logliks >= x$loglik - 1e-08), length(x$start_logliks)
+      sum(x$start_objectives >= x$objective - 1e-08), length(x$start_objectives)
     )
   )
 
   # Edge probabilities
-  pn_section("Edge probability")
-  cat(sprintf("  %-22s%.3f\n", "Within blocks:", x$edge_probability[["within"]]))
-  cat(sprintf("  %-22s%.3f\n", "Between blocks:", x$edge_probability[["between"]]))
+  pn_section("Edge probability (block by block)")
+  print(round(x$edge_probability, 3))
 
   # Return input invisibly
   invisible(x)

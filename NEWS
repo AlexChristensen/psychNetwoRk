@@ -1,11 +1,15 @@
 Version 0.1.0
 
 o NEW: `estimate_sbm()` estimates the block membership of a weighted network
-  with a known number of blocks, using a two-part block model (edge existence
-  and Weibull edge weights, each with one set of parameters within and one
-  between blocks) fitted by multi-start classification EM with a local search.
-  It is written in C, runs on a single thread, and returns class `"pn_sbm"`
-  with `print()` and `summary()` methods
+  with a known number of blocks. Its stochastic block model has an edge
+  probability for every block and pair of blocks, so blocks may differ in size
+  and density, and Weibull edge weights with one set of parameters within and
+  one between blocks. A weak prior keeps estimates defined when there is little
+  data, and `assortative = TRUE` (default) requires blocks to be at least as
+  dense, and edge weights at least as large on average, within blocks as
+  between them. It is fitted by multi-start classification EM with a local
+  search, is written in C, runs on a single thread, and returns class
+  `"pn_sbm"` with `print()` and `summary()` methods
 
 o CHANGE: `simulate_sbm()` and `simulate_smallworld()` output now matches
   `simulate_factors()` in {latentFactoR}: `data`, `population_correlation`, and
