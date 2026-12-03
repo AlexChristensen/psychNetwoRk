@@ -57,10 +57,17 @@
 #' defined as \eqn{\bar{|w|} / \mathrm{SD}(|w|)}. Values less than 1
 #' produce wider, more heterogeneous weight distributions; values greater
 #' than 1 produce narrower, more homogeneous distributions. Empirically
-#' observed SNR values ranged from 0.648 to 1.712; values outside this
-#' range are accepted but will trigger a warning (an error is given when the
-#' predicted edge weight distribution cannot fall within the empirical
-#' bounds). Defaults to \code{1}.
+#' observed SNR values ranged from 0.648 to 1.712; values outside this range
+#' are accepted but will trigger a warning, as will a combination of
+#' \code{nodes} and \code{snr} whose predicted edge weight distribution cannot
+#' fall within the empirical bounds.
+#'
+#' The SNR applies to the distribution of \emph{all possible} edges, before
+#' edges are selected for the network (as in the empirical partial correlation
+#' matrices the model was fit to). Edge selection favors larger weights
+#' (mirroring regularized estimation), so the SNR of the edges retained in the
+#' simulated network is typically higher than the value specified here, and
+#' increasingly so in sparser networks. Defaults to \code{1}.
 #'
 #' @param negative_proportion Numeric (length = 1).
 #' Proportion of edges that are negative (inhibitory).

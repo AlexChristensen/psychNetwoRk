@@ -74,31 +74,6 @@ weibull_xoshiro <- function(n, shape, scale)
 }
 
 #' @noRd
-# Maximum likelihood estimates of Weibull parameters
-# (profile likelihood over the shape: scale = mean(x^shape)^(1 / shape))
-# Updated 20.11.2026
-weibull_mle <- function(x)
-{
-
-  # Positive values
-  x <- x[x > 0]
-  n <- length(x)
-  log_x <- log(x)
-
-  # Profile log-likelihood of the shape
-  profile <- function(shape){
-    n * log(shape) - n * log(mean(x^shape)) + (shape - 1) * sum(log_x) - n
-  }
-
-  # Maximize over the shape
-  shape <- optimize(profile, interval = c(0.05, 20), maximum = TRUE, tol = 1e-08)$maximum
-
-  # Return parameters
-  return(c(shape = shape, scale = mean(x^shape)^(1 / shape)))
-
-}
-
-#' @noRd
 # Generate edge values
 # Updated 20.11.2026
 generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
@@ -134,6 +109,17 @@ generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
   }
 
   # Create weighted sampling of weights
+  # The Weibull parameters describe ALL possible edges (the full partial
+  # correlation matrix), whereas regularized estimators retain a size-biased
+  # subset of them. Edges are retained with probability proportional to
+  # `weight^3`, so the retained edges are (by design) not Weibull-distributed
+  # with the generating parameters: they have a higher shape and SNR, most
+  # strongly in sparse networks. The root (3) was chosen by minimizing the
+  # Wasserstein distance between retained edges and the empirical EBICglasso
+  # and BGGM edges across the Huth et al. datasets (see `04_weights_weighting.Rmd`
+  # in the weibull-regularization project). It is a compromise: EBICglasso
+  # fits best at lower roots (~1) and BGGM at higher roots (~4-5); a root of
+  # 0 (no selection bias) fits clearly worst
   weighted_weights <- weights^3
 
   # Set weights
@@ -196,11 +182,12 @@ condition_network <- function(network, target_condition)
 # Population correlations, conditioning, and validity checks ----
 # Shared by `simulate_sbm` and `simulate_smallworld`: obtains the population
 # correlation matrix of the network; when it is not positive definite, the
-# network is minimally conditioned (ridge) and the Weibull parameters are
-# re-estimated by maximum likelihood from the conditioned edge weights and
-# re-checked against the empirical bounds. The condition number (with a
+# network is minimally conditioned (ridge). The condition number (with a
 # slack of 1 over `target_condition`) and the maximum correlation are checked
-# Updated 20.11.2026
+# The Weibull parameters describe the distribution of all possible edges
+# (before selection and conditioning), so they are not re-estimated or
+# re-checked against the empirical bounds from the retained edges
+# Updated 03.12.2026
 condition_and_validate <- function(
     network, params, target_condition, max_correlation, lower_triangle
 )
@@ -211,9 +198,6 @@ condition_and_validate <- function(
 
   # Set lambda
   lambda <- NA
-
-  # Set bounds flag (checked again if conditioned)
-  out_of_bounds <- FALSE
 
   # Eigenvalues (positive definiteness and condition number)
   eigenvalues <- swiftelse(anyNA(R), NA, matrix_eigenvalues(R))
@@ -245,10 +229,6 @@ condition_and_validate <- function(
       stop("Not positive definite", call. = FALSE)
     }
 
-    # Re-estimate Weibull parameters from the conditioned edge weights
-    params <- weibull_mle(abs(network[lower_triangle][network[lower_triangle] != 0]))
-    out_of_bounds <- check_bounds(params[["shape"]], params[["scale"]])
-
   }
 
   # Check for condition
@@ -269,7 +249,7 @@ condition_and_validate <- function(
   return(
     list(
       R = R, network = network, params = params,
-      lambda = lambda, condition = condition, out_of_bounds = out_of_bounds
+      lambda = lambda, condition = condition
     )
   )
 
@@ -299,18 +279,6 @@ simulation_loop <- function(attempt, max_iterations, structure)
     if(is(output, "rejection")){
       rejections[iteration] <- unclass(output)
       next
-    }
-
-    # Warn if conditioned Weibull parameters are outside of the empirical bounds
-    if(isTRUE(output$out_of_bounds)){
-      warning(
-        paste0(
-          "After conditioning, the Weibull parameters of the edge weights (shape = ",
-          round(output$params[["shape"]], 2), ", scale = ", round(output$params[["scale"]], 2),
-          ") are outside of the bounds of the empirical data (shape between 0.70 and ",
-          "1.70 and scale between 0.03 and 0.19)"
-        ), call. = FALSE
-      )
     }
 
     # Return result

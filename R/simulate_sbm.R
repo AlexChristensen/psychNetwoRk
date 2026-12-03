@@ -54,9 +54,16 @@
 #' edge weights, which is additionally governed by \code{nodes}
 #' via \code{\link{weibull_parameters}}. Empirically
 #' observed SNR values ranged from 0.648 to 1.712; values outside this range
-#' are accepted but will trigger a warning (an error is given when the
-#' predicted edge weight distribution cannot fall within the empirical
-#' bounds). Defaults to \code{1}.
+#' are accepted but will trigger a warning, as will a combination of
+#' \code{nodes} and \code{snr} whose predicted edge weight distribution cannot
+#' fall within the empirical bounds.
+#'
+#' The SNR applies to the distribution of \emph{all possible} edges, before
+#' edges are selected for the network (as in the empirical partial correlation
+#' matrices the model was fit to). Edge selection favors larger weights
+#' (mirroring regularized estimation), so the SNR of the edges retained in the
+#' simulated network is typically higher than the value specified here, and
+#' increasingly so in sparser networks. Defaults to \code{1}.
 #'
 #' @param negative_proportion Numeric (length = 1).
 #' Proportion of between-community edges assigned a negative sign (inhibitory
