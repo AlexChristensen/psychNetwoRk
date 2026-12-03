@@ -134,7 +134,7 @@ generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
   }
 
   # Create weighted sampling of weights
-  weighted_weights <- weights^2
+  weighted_weights <- weights^3
 
   # Set weights
   weights <- sort(
