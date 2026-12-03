@@ -7,9 +7,9 @@
  *
  * Model (for nodes i < j):
  *
- *   block labels     z[i] ~ Categorical(pi)
+ *   block labels     z[i] ~ Categorical(1 / K, ..., 1 / K)
  *   edge existence   E[i, j] ~ Bernoulli(P[z[i], z[j]])
- *   edge weight      W[i, j] given E[i, j] = 1 ~ Weibull(shape_s, scale_s)
+ *   edge weight      W[i, j] given E[i, j] = 1 ~ Normal(mean_s, variance_s)
  *
  * where P is a symmetric K x K matrix and s = "in" when z[i] == z[j] and "out"
  * otherwise.
@@ -18,13 +18,23 @@
  * prior (a penalized likelihood), maximized over both the labels and the
  * parameters. The prior gives each estimate the weight of `SBM_PRIOR`
  * observations: dyads with the overall edge probability to every cell of P, and
- * edge weights spread evenly over all edges to both Weibull fits. Estimates
+ * edge weights spread evenly over all edges to both normal fits. Estimates
  * therefore stay defined, and vary continuously, when a cell or class has
- * little or no data.
+ * little or no data. A normal prior with precision `tau` further pulls every
+ * cell of P toward the density of its class (cells within blocks, or cells
+ * between blocks), which stabilizes the small cells of small blocks.
  *
  * An assortative fit further requires that every block is at least as dense as
  * its connections with any other block (P[r, r] >= P[r, s]), and that the mean
  * weight within blocks is at least the mean weight between blocks.
+ *
+ * The weights are standardized once (divided by the largest, then centered and
+ * scaled to unit variance over all edges), so that a normal fit only needs the
+ * count, sum and sum of squares of the edges of each class.
+ *
+ * Absent edges add nothing to the weight terms, so the M-step and the sweeps
+ * loop over the edges (an edge list and the adjacency lists of the nodes) and
+ * not over all pairs of nodes.
  *
  * Each sweep estimates the parameters from the current labels (M-step) and
  * then visits every node once, in random order, moving it to its best block
@@ -41,7 +51,7 @@
 #include <math.h>
 #include <R.h>
 #include <Rinternals.h>
-#include <Rmath.h>
+#include <Rmath.h>   /* M_PI */
 #include "xoshiro.h"
 
 /* A node moves (and a new solution replaces the best one) only when its
@@ -49,9 +59,8 @@
  * decide between tied solutions */
 #define SBM_MARGIN 1e-10
 
-/* Bounds of the Weibull shape parameter */
-#define SBM_SHAPE_MINIMUM 0.05
-#define SBM_SHAPE_MAXIMUM 20.0
+/* Smallest variance of the standardized weights (their overall variance is 1) */
+#define SBM_VARIANCE_MINIMUM 1e-14
 
 /* Weight of the prior, in pseudo-observations */
 #define SBM_PRIOR 1.0
@@ -65,23 +74,6 @@
 #define SBM_FLOW_MINIMUM 1e-12
 #define SBM_GAIN_MINIMUM 1e-10
 
-/* Weighted sample of log edge weights for one Weibull fit: the edges of one
- * class (weight 1) followed by all edges (the prior's pseudo-observations).
- * Every class edge is one of all edges, so a sample only lists the class edges
- * by their position in `centered`, and each x^k is computed once per edge */
-typedef struct {
-    int n_own;              /* number of edges of the class */
-    int *own;               /* their positions among all edges */
-    int n_all;              /* number of edges */
-    const double *centered; /* log weights of all edges minus the largest */
-    double *power;          /* workspace: x^k of all edges */
-    double prior_weight;    /* weight of each pseudo-observation */
-    double maximum;         /* largest log weight */
-    double total;           /* sum of the observation weights */
-    double sum_log;         /* weighted sum of the centered log values */
-    double power_sum;       /* weighted sum of x^k at the fitted shape */
-} sbm_sample;
-
 /* Data, parameters, and workspace for one model */
 typedef struct {
 
@@ -92,21 +84,38 @@ typedef struct {
     int *edge;            /* n x n edge indicators */
     int total_edges;      /* number of edges */
     int use_weights;      /* 0 without edges or when all weights are equal */
-    double *pooled;       /* log weights of all edges */
-    double *log_density[2]; /* log density of all edges within and between */
     double density;       /* overall edge probability (prior mean) */
+    double tau;           /* precision of the normal prior on the edge probabilities (0: none) */
+
+    /* Edges, in column-major order of their node pairs (i > j) */
+    int *edge_i;          /* larger node of each edge */
+    int *edge_j;          /* smaller node of each edge */
+
+    /* Adjacency lists: the neighbors of node i, in increasing order, are
+     * adjacent_node[adjacent_start[i]] to adjacent_node[adjacent_start[i + 1] - 1],
+     * and adjacent_edge gives the index of the edge to each of them */
+    int *adjacent_start;  /* n + 1 */
+    int *adjacent_node;   /* 2 x edges */
+    int *adjacent_edge;   /* 2 x edges */
+
+    /* Weights */
+    double *standardized; /* standardized weights of all edges */
+    double sum_standardized; /* their sum (0 up to rounding) */
+    double sum_square;    /* sum of their squares */
+    double prior_weight;  /* weight of each pseudo-observation of the weights */
+    double top, offset, spread; /* weight = top * (offset + spread * standardized) */
+    double log_shift;     /* log density of a weight minus that of its standardized value */
 
     /* Parameters (set by the M-step) */
     double *probability;  /* K x K edge probabilities */
     double *log_absent;   /* K x K log(1 - probability) */
     double *logit;        /* K x K log odds of an edge */
-    double shape[2];      /* Weibull shapes (within, between) */
-    double scale[2];      /* Weibull scales (within, between) */
-    double *pi;           /* K block proportions */
-    double *log_pi;       /* K log block proportions */
-    double *difference;   /* n x n within minus between weight log density */
+    double mean[2];       /* mean of the standardized weights (within, between) */
+    double variance[2];   /* variance of the standardized weights (within, between) */
+    double *difference;   /* within minus between weight log density of each edge */
     double loglik;        /* complete-data log-likelihood */
     double objective;     /* log-likelihood plus log prior */
+    int converged;        /* whether the last EM run ended without moves */
 
     /* Workspace */
     int *counts;          /* K block sizes */
@@ -115,7 +124,9 @@ typedef struct {
     double *node_edges;   /* K edges from one node to each block */
     double *dyads;        /* K x K dyad counts (upper triangle) */
     double *edges;        /* K x K edge counts (upper triangle) */
-    sbm_sample sample[2]; /* within and between Weibull samples */
+    int class_n[2];       /* edges within and between blocks */
+    double class_sum[2];  /* sum of their standardized weights */
+    double class_square[2]; /* sum of their squares */
 
     /* Workspace of the constrained edge probabilities */
     int *cell_list;       /* cells (r <= s) being pooled */
@@ -143,276 +154,96 @@ static void sbm_shuffle(int *values, int n, xoshiro256_state *state){
 
 }
 
-/* Sums the observation weights and the weighted centered log values */
-static void sbm_prepare(sbm_sample *sample){
-
-    double total = sample->n_own, sum_log = 0.0;
-    for(int i = 0; i < sample->n_own; i++){
-        sum_log += sample->centered[sample->own[i]];
-    }
-    for(int e = 0; e < sample->n_all; e++){
-        total += sample->prior_weight;
-        sum_log += sample->prior_weight * sample->centered[e];
-    }
-
-    sample->total = total;
-    sample->sum_log = sum_log;
-
-}
-
-/* Weighted sums of x^k, x^k * log(x), and x^k * log(x)^2 (centered values):
- * the class edges, then the pseudo-observations */
-static inline void sbm_power_sums(
-    const sbm_sample *sample, double k, double *sum0, double *sum1, double *sum2
-){
-
-    const double *centered = sample->centered;
-    double *power = sample->power;
-    for(int e = 0; e < sample->n_all; e++){
-        power[e] = exp(k * centered[e]);
-    }
-
-    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
-    for(int i = 0; i < sample->n_own; i++){
-        int e = sample->own[i];
-        double value = centered[e];
-        double weighted = power[e];
-        s0 += weighted;
-        s1 += weighted * value;
-        s2 += weighted * value * value;
-    }
-    for(int e = 0; e < sample->n_all; e++){
-        double value = centered[e];
-        double weighted = sample->prior_weight * power[e];
-        s0 += weighted;
-        s1 += weighted * value;
-        s2 += weighted * value * value;
-    }
-
-    *sum0 = s0;
-    *sum1 = s1;
-    *sum2 = s2;
-
-}
-
-/* Weighted sum of x^k alone */
-static inline double sbm_power_sum(const sbm_sample *sample, double k){
-
-    const double *centered = sample->centered;
-    double *power = sample->power;
-    for(int e = 0; e < sample->n_all; e++){
-        power[e] = exp(k * centered[e]);
-    }
-
-    double sum = 0.0;
-    for(int i = 0; i < sample->n_own; i++){
-        sum += power[sample->own[i]];
-    }
-    for(int e = 0; e < sample->n_all; e++){
-        sum += sample->prior_weight * power[e];
-    }
-
-    return sum;
-
-}
-
 /* =========================================================================
- * sbm_weibull
+ * sbm_normal
  *
- * Maximum likelihood estimates of the Weibull parameters for a prepared,
- * weighted sample of values that are not all identical.
- *
- * The shape k solves the profile likelihood score equation
- *
- *   sum(w * x^k * log(x)) / sum(w * x^k) - 1 / k - mean(log(x)) = 0
- *
- * (with a weighted mean) whose left side increases with k. It is solved by
- * Newton's method, with bisection whenever a step leaves the interval known to
- * hold the solution. A solution outside of the bounds of the shape is set to
- * the nearest bound. The scale is (sum(w * x^k) / sum(w))^(1 / k). Logarithms
- * are taken relative to the largest value so that x^k cannot overflow.
+ * Maximum likelihood normal parameters of the standardized weights within and
+ * between blocks, from the count, sum and sum of squares of the weights of each
+ * class plus the pseudo-observations (every edge, in total weight
+ * `SBM_PRIOR`). Each class has its own mean and variance. If the mean weight
+ * between blocks is larger and the fit must be assortative, the constrained
+ * maximum has a common mean (and separate variances); it is found by
+ * alternating between the common mean given the variances (their precision
+ * weighted mean) and the variances given the mean, each exact, so that the
+ * likelihood never decreases.
  * ========================================================================= */
-static void sbm_weibull(sbm_sample *sample, double *shape, double *scale){
+static void sbm_normal(sbm_model *model){
 
-    double mean_log = sample->sum_log / sample->total;
-
-    /* Solve the score equation */
-    double lower = SBM_SHAPE_MINIMUM, upper = SBM_SHAPE_MAXIMUM, k = 1.0;
-    for(int iteration = 0; iteration < 100; iteration++){
-
-        double s0, s1, s2;
-        sbm_power_sums(sample, k, &s0, &s1, &s2);
-
-        /* Score and its derivative */
-        double ratio = s1 / s0;
-        double g = ratio - 1.0 / k - mean_log;
-        double derivative = s2 / s0 - ratio * ratio + 1.0 / (k * k);
-
-        /* Narrow the interval that holds the solution */
-        if(g > 0.0){
-            upper = k;
-        }else{
-            lower = k;
-        }
-
-        /* Newton step. A step within the tolerance has converged, even when
-         * rounding places it on an end of the interval */
-        double updated = k - g / derivative;
-        int converged = fabs(updated - k) <= 1e-13 * k;
-
-        /* Bisection if a larger step leaves the interval */
-        if(!converged && !(updated > lower && updated < upper)){
-            updated = 0.5 * (lower + upper);
-            converged = fabs(updated - k) <= 1e-13 * k;
-        }
-
-        k = updated;
-        if(converged){
-            break;
-        }
-
+    double total[2], sum[2], square[2];
+    for(int s = 0; s < 2; s++){
+        total[s] = model->class_n[s] + SBM_PRIOR;
+        sum[s] = model->class_sum[s] + model->prior_weight * model->sum_standardized;
+        square[s] = model->class_square[s] + model->prior_weight * model->sum_square;
+        model->mean[s] = sum[s] / total[s];
+        model->variance[s] = fmax(
+            square[s] / total[s] - model->mean[s] * model->mean[s], SBM_VARIANCE_MINIMUM
+        );
     }
 
-    /* Scale at the estimated shape */
-    double total = sbm_power_sum(sample, k);
-    sample->power_sum = total;
-    *shape = k;
-    *scale = exp(sample->maximum + log(total / sample->total) / k);
+    if(model->assortative && model->mean[0] < model->mean[1]){
 
-}
-
-/* Weibull log density of a value given by its logarithm */
-static inline double sbm_log_density(
-    double log_x, double shape, double log_shape, double log_scale
-){
-    double standardized = log_x - log_scale;
-    return log_shape - log_scale + (shape - 1.0) * standardized -
-           exp(shape * standardized);
-}
-
-/* =========================================================================
- * Mean-constrained Weibull fits
- *
- * When the unconstrained fits have a larger mean weight between than within
- * blocks, the constrained maximum has equal means, mean = scale *
- * gamma(1 + 1 / shape). The two fits share the mean and keep their own shapes.
- * With u = log(mean) and the notation of `sbm_sample`, the weighted
- * log-likelihood of one sample is
- *
- *   Q(k, u) = W * log(k) + (k - 1) * L + W * r - W * M - A(k) * exp(r)
- *
- * where r = k * (M - u + lgamma(1 + 1 / k)), A(k) = sum(w * exp(k * c)), c are
- * the centered log values, L = sum(w * c), W = sum(w), and M the largest log
- * value. It is maximized by alternating between u given the shapes and each
- * shape given u.
- * ========================================================================= */
-
-/* Maximizes Q over the shape for a given log mean `u` by Newton's method on
- * the derivative, with bisection as a safeguard. Returns Q at the solution */
-static double sbm_shape_given_mean(
-    sbm_sample *sample, double u, double *shape
-){
-
-    double W = sample->total, L = sample->sum_log, M = sample->maximum;
-    double lower = SBM_SHAPE_MINIMUM, upper = SBM_SHAPE_MAXIMUM, k = *shape;
-
-    for(int iteration = 0; iteration < 100; iteration++){
-
-        double A, A1, A2;
-        sbm_power_sums(sample, k, &A, &A1, &A2);
-
-        /* r and its derivatives (r is capped so that exp(r) stays finite) */
-        double z = M - u + lgammafn(1.0 + 1.0 / k);
-        double r1 = z - digamma(1.0 + 1.0 / k) / k;
-        double r2 = trigamma(1.0 + 1.0 / k) / (k * k * k);
-        double e = exp(fmin(k * z, 600.0));
-
-        /* Derivatives of Q */
-        double first = W / k + L + W * r1 - e * (A * r1 + A1);
-        double second = -W / (k * k) + (W - e * A) * r2 -
-                        e * (A * r1 * r1 + 2.0 * A1 * r1 + A2);
-
-        if(first > 0.0){
-            lower = k;
-        }else{
-            upper = k;
-        }
-
-        double updated = k - first / second;
-        int converged = second < 0.0 && fabs(updated - k) <= 1e-12 * k;
-        if(!converged && !(second < 0.0 && updated > lower && updated < upper)){
-            updated = 0.5 * (lower + upper);
-            converged = fabs(updated - k) <= 1e-12 * k;
-        }
-
-        k = updated;
-        if(converged){
-            break;
-        }
-
-    }
-
-    double A = sbm_power_sum(sample, k);
-    sample->power_sum = A;
-    double r = k * (M - u + lgammafn(1.0 + 1.0 / k));
-    *shape = k;
-    return W * log(k) + (k - 1.0) * L + W * r - W * M - A * exp(fmin(r, 600.0));
-
-}
-
-/* Fits both samples with a common mean, starting from the shapes given (each
- * with its sum of x^k in `power_sum`) */
-static void sbm_common_mean(
-    sbm_sample *sample, double *shape, double *scale
-){
-
-    double u = 0.0, previous = R_NegInf;
-
-    for(int iteration = 0; iteration < 200; iteration++){
-
-        /* Log mean that each sample would have on its own at its shape */
-        double own[2];
-        for(int s = 0; s < 2; s++){
-            double k = shape[s], A = sample[s].power_sum;
-            own[s] = sample[s].maximum + lgammafn(1.0 + 1.0 / k) +
-                     log(A / sample[s].total) / k;
-        }
-
-        /* Common log mean: the root of the decreasing, convex derivative
-         * sum(k * W * expm1(k * (own - u))), which Newton's method approaches
-         * from below without overshooting */
-        u = fmin(own[0], own[1]);
-        for(int step = 0; step < 500; step++){
-            double value = 0.0, slope = 0.0;
+        double mean = (sum[0] + sum[1]) / (total[0] + total[1]);
+        for(int iteration = 0; iteration < 1000; iteration++){
+            double precision[2];
             for(int s = 0; s < 2; s++){
-                double k = shape[s];
-                double term = k * sample[s].total *
-                              exp(fmin(k * (own[s] - u), 600.0));
-                value += term - k * sample[s].total;
-                slope += k * term;
+                precision[s] = 1.0 / fmax(
+                    square[s] / total[s] - 2.0 * mean * sum[s] / total[s] + mean * mean,
+                    SBM_VARIANCE_MINIMUM
+                );
             }
-            double change = value / slope;
-            u += change;
-            if(!(fabs(change) > 1e-15 * fmax(1.0, fabs(u)))){
+            double next = (sum[0] * precision[0] + sum[1] * precision[1]) /
+                          (total[0] * precision[0] + total[1] * precision[1]);
+            int done = fabs(next - mean) <= 1e-15 * (1.0 + fabs(mean));
+            mean = next;
+            if(done){
                 break;
             }
         }
 
-        /* Shapes given the mean */
-        double total = 0.0;
         for(int s = 0; s < 2; s++){
-            total += sbm_shape_given_mean(&sample[s], u, &shape[s]);
+            model->mean[s] = mean;
+            model->variance[s] = fmax(
+                square[s] / total[s] - 2.0 * mean * sum[s] / total[s] + mean * mean,
+                SBM_VARIANCE_MINIMUM
+            );
         }
-        if(total - previous <= 1e-12){
+
+    }
+
+}
+
+/* Edge probability under the normal prior: the maximizer of
+ *
+ *   e log(P) + (n - e) log(1 - P) - tau (P - c)^2 / 2
+ *
+ * where e and n are the (pseudo-)edges and (pseudo-)dyads of a cell and c is the
+ * center of the prior. The score is strictly decreasing on (0, 1), so its root
+ * is unique; it is found by Newton's method, safeguarded by bisection */
+static double sbm_prior_probability(double e, double n, double c, double tau){
+
+    double lower = 1e-15, upper = 1.0 - 1e-15;
+    double p = fmin(fmax(e / n, lower), upper);
+
+    for(int it = 0; it < 60; it++){
+        double score = e / p - (n - e) / (1.0 - p) - tau * (p - c);
+        if(score > 0.0){
+            lower = p;
+        }else{
+            upper = p;
+        }
+        double slope = -e / (p * p) - (n - e) / ((1.0 - p) * (1.0 - p)) - tau;
+        double next = p - score / slope;
+        if(!(next > lower && next < upper)){
+            next = 0.5 * (lower + upper);
+        }
+        int done = fabs(next - p) < 1e-15;
+        p = next;
+        if(done){
             break;
         }
-        previous = total;
-
     }
 
-    for(int s = 0; s < 2; s++){
-        scale[s] = exp(u - lgammafn(1.0 + 1.0 / shape[s]));
-    }
+    return p;
 
 }
 
@@ -617,45 +448,100 @@ static void sbm_order_probabilities(sbm_model *model){
 /* =========================================================================
  * sbm_mstep
  *
- * Penalized maximum likelihood parameters (constrained to be assortative if
- * requested) given the labels `z`, the within
- * minus between weight log density of every edge (`difference`), and the
- * log-likelihood (`loglik`) and penalized log-likelihood (`objective`) of `z`
- * under those parameters.
+ * Estimates the parameters from the labels `z`:
+ *
+ *   - the edge probability of every pair of blocks, from its edges and dyads,
+ *     the prior of one pseudo-dyad at the overall density, and the normal prior
+ *     toward the density of its class (`tau`), projected onto the assortative
+ *     constraint if requested;
+ *   - the normal mean and variance of the weights within and between blocks
+ *     (`sbm_normal`).
+ *
+ * It sets the log-likelihood of `z` (`loglik`, without the prior), the
+ * penalized log-likelihood (`objective`, the value that is maximized), the
+ * block sizes, and the within minus between weight log density of every edge
+ * (`difference`, used by the sweeps).
  * ========================================================================= */
 static void sbm_mstep(sbm_model *model, const int *z){
 
     int n = model->n, K = model->K;
 
-    /* Count dyads and edges of every pair of blocks, and collect the log
-     * edge weights within and between blocks */
+    /* Block sizes (no block is ever empty) */
+    for(int r = 0; r < K; r++){
+        model->counts[r] = 0;
+    }
+    for(int i = 0; i < n; i++){
+        model->counts[z[i]]++;
+    }
+
+    /* Dyads of every pair of blocks (upper triangle) */
     for(int cell = 0; cell < K * K; cell++){
         model->dyads[cell] = 0.0;
         model->edges[cell] = 0.0;
     }
-    model->sample[0].n_own = model->sample[1].n_own = 0;
-    int position = 0;
-    for(int j = 0; j < n; j++){
-        for(int i = j + 1; i < n; i++){
-            size_t index = i + (size_t) j * n;
-            int low = z[i] < z[j] ? z[i] : z[j];
-            int high = z[i] < z[j] ? z[j] : z[i];
-            model->dyads[low + high * K]++;
-            if(model->edge[index]){
-                model->edges[low + high * K]++;
-                int s = low != high;
-                model->sample[s].own[model->sample[s].n_own++] = position++;
-            }
+    for(int s = 0; s < K; s++){
+        for(int r = 0; r < s; r++){
+            model->dyads[r + s * K] = (double) model->counts[r] * model->counts[s];
         }
+        model->dyads[s + s * K] = (double) model->counts[s] * (model->counts[s] - 1) / 2.0;
+    }
+
+    /* Edges of every pair of blocks, and the standardized edge weights within
+     * and between blocks */
+    for(int s = 0; s < 2; s++){
+        model->class_n[s] = 0;
+        model->class_sum[s] = 0.0;
+        model->class_square[s] = 0.0;
+    }
+    for(int e = 0; e < model->total_edges; e++){
+        int a = z[model->edge_i[e]], b = z[model->edge_j[e]];
+        int low = a < b ? a : b;
+        int high = a < b ? b : a;
+        model->edges[low + high * K]++;
+        int s = low != high;
+        double value = model->standardized[e];
+        model->class_n[s]++;
+        model->class_sum[s] += value;
+        model->class_square[s] += value * value;
     }
 
     /* Edge probabilities */
     double prior_edges = SBM_PRIOR * model->density;
+
+    /* Centers of the normal prior: the density of the cells within blocks and
+     * of the cells between blocks (with the pseudo-observations) */
+    double center[2] = {model->density, model->density};
+    if(model->tau > 0.0){
+        double edges_in = prior_edges, dyads_in = SBM_PRIOR;
+        double edges_out = prior_edges, dyads_out = SBM_PRIOR;
+        for(int s = 0; s < K; s++){
+            for(int r = 0; r <= s; r++){
+                int cell = r + s * K;
+                if(r == s){
+                    edges_in += model->edges[cell];
+                    dyads_in += model->dyads[cell];
+                }else{
+                    edges_out += model->edges[cell];
+                    dyads_out += model->dyads[cell];
+                }
+            }
+        }
+        center[0] = edges_in / dyads_in;
+        center[1] = edges_out / dyads_out;
+    }
+
     for(int s = 0; s < K; s++){
         for(int r = 0; r <= s; r++){
             int cell = r + s * K;
-            model->probability[cell] = (model->edges[cell] + prior_edges) /
-                                       (model->dyads[cell] + SBM_PRIOR);
+            if(model->tau > 0.0){
+                model->probability[cell] = sbm_prior_probability(
+                    model->edges[cell] + prior_edges, model->dyads[cell] + SBM_PRIOR,
+                    center[r != s], model->tau
+                );
+            }else{
+                model->probability[cell] = (model->edges[cell] + prior_edges) /
+                                           (model->dyads[cell] + SBM_PRIOR);
+            }
         }
     }
     if(model->assortative){
@@ -674,100 +560,66 @@ static void sbm_mstep(sbm_model *model, const int *z){
             double log_p = log(p), log_q = log1p(-p);
             loglik += present * log_p + absent * log_q;
             penalty += prior_edges * log_p + prior_absent * log_q;
+            if(model->tau > 0.0){
+                double distance = p - center[r != s];
+                penalty -= 0.5 * model->tau * distance * distance;
+            }
             model->probability[cell] = model->probability[mirror] = p;
             model->log_absent[cell] = model->log_absent[mirror] = log_q;
             model->logit[cell] = model->logit[mirror] = log_p - log_q;
         }
     }
 
-    /* Weibull parameters of the edge weights */
-    double log_shape[2], log_scale[2];
+    /* Normal parameters of the edge weights */
     if(model->use_weights){
 
-        for(int s = 0; s < 2; s++){
-            sbm_prepare(&model->sample[s]);
-            sbm_weibull(&model->sample[s], &model->shape[s], &model->scale[s]);
-        }
+        sbm_normal(model);
 
-        /* A larger mean weight between blocks is not assortative */
-        if(
-            model->assortative &&
-            log(model->scale[0]) + lgammafn(1.0 + 1.0 / model->shape[0]) <
-            log(model->scale[1]) + lgammafn(1.0 + 1.0 / model->shape[1])
-        ){
-            sbm_common_mean(model->sample, model->shape, model->scale);
-        }
-
+        /* Their part of the objective: the own edges, and every edge weighted
+         * by the prior. The log density of a weight is that of its
+         * standardized value minus `log_shift` */
         for(int s = 0; s < 2; s++){
-            log_shape[s] = log(model->shape[s]);
-            log_scale[s] = log(model->scale[s]);
-        }
-
-        /* Log density of every edge within and between blocks */
-        for(int s = 0; s < 2; s++){
-            for(int e = 0; e < model->total_edges; e++){
-                model->log_density[s][e] = sbm_log_density(
-                    model->pooled[e], model->shape[s], log_shape[s], log_scale[s]
-                );
-            }
-        }
-
-        /* Their part of the objective */
-        for(int s = 0; s < 2; s++){
-            const sbm_sample *sample = &model->sample[s];
-            for(int i = 0; i < sample->n_own; i++){
-                loglik += model->log_density[s][sample->own[i]];
-            }
-            for(int e = 0; e < model->total_edges; e++){
-                penalty += sample->prior_weight * model->log_density[s][e];
-            }
+            double mean = model->mean[s], variance = model->variance[s];
+            double constant = -0.5 * log(2.0 * M_PI * variance) - model->log_shift;
+            double own = model->class_n[s] * constant - (
+                model->class_square[s] - 2.0 * mean * model->class_sum[s] +
+                model->class_n[s] * mean * mean
+            ) / (2.0 * variance);
+            double all = model->total_edges * constant - (
+                model->sum_square - 2.0 * mean * model->sum_standardized +
+                model->total_edges * mean * mean
+            ) / (2.0 * variance);
+            loglik += own;
+            penalty += model->prior_weight * all;
         }
 
     }else{
 
         /* Equal weights hold no information about the blocks */
         for(int s = 0; s < 2; s++){
-            model->shape[s] = NA_REAL;
-            model->scale[s] = NA_REAL;
+            model->mean[s] = NA_REAL;
+            model->variance[s] = NA_REAL;
         }
 
     }
 
-    /* Within minus between weight log density of every edge */
-    position = 0;
-    for(int j = 0; j < n; j++){
-
-        /* A node is not a dyad with itself */
-        model->difference[j + (size_t) j * n] = 0.0;
-
-        for(int i = j + 1; i < n; i++){
-            size_t index = i + (size_t) j * n;
-            size_t mirror = j + (size_t) i * n;
-            double difference = 0.0;
-            if(model->edge[index]){
-                if(model->use_weights){
-                    difference = model->log_density[0][position] -
-                                 model->log_density[1][position];
-                }
-                position++;
-            }
-            model->difference[index] = model->difference[mirror] = difference;
+    /* Within minus between weight log density of every edge (stays 0 when the
+     * weights are not used) */
+    if(model->use_weights){
+        double half_log = 0.5 * log(model->variance[1] / model->variance[0]);
+        double within_scale = 2.0 * model->variance[0];
+        double between_scale = 2.0 * model->variance[1];
+        for(int e = 0; e < model->total_edges; e++){
+            double within = model->standardized[e] - model->mean[0];
+            double between = model->standardized[e] - model->mean[1];
+            model->difference[e] = half_log - within * within / within_scale +
+                                   between * between / between_scale;
         }
-
     }
 
-    /* Block sizes and proportions (no block is ever empty) */
-    for(int r = 0; r < K; r++){
-        model->counts[r] = 0;
-    }
-    for(int i = 0; i < n; i++){
-        model->counts[z[i]]++;
-    }
-    for(int r = 0; r < K; r++){
-        model->pi[r] = (double) model->counts[r] / n;
-        model->log_pi[r] = log(model->pi[r]);
-        loglik += model->counts[r] * model->log_pi[r];
-    }
+    /* Every block is equally likely a priori, so the labels add the same amount
+     * to every partition and favor neither equal nor unequal block sizes */
+    loglik -= n * log((double) K);
 
     model->loglik = loglik;
     model->objective = loglik + penalty;
@@ -782,8 +634,8 @@ static void sbm_mstep(sbm_model *model, const int *z){
  * in block s and e[s] the number of edges from node i to them, the score of
  * block r for node i is
  *
- *   log(pi[r]) + sum over s of (n[s] * log(1 - P[r, s]) + e[s] * logit(P[r, s]))
- *     + sum over j with z[j] == r of difference[i, j]
+ *   sum over s of (n[s] * log(1 - P[r, s]) + e[s] * logit(P[r, s]))
+ *     + sum over the neighbors j of i with z[j] == r of difference[edge (i, j)]
  *
  * which differs from the log-likelihood of placing i in r by a constant. A
  * node never leaves a block that would become empty. Labels are updated
@@ -800,13 +652,13 @@ static int sbm_sweep(sbm_model *model, int *z, const int *order){
 
         /* Edges and weight differences of node i with each block */
         for(int r = 0; r < K; r++){
-            model->score[r] = model->log_pi[r];
+            model->score[r] = 0.0;
             model->node_edges[r] = 0.0;
         }
-        for(int j = 0; j < n; j++){
-            size_t index = j + (size_t) i * n;
-            model->node_edges[z[j]] += model->edge[index];
-            model->score[z[j]] += model->difference[index];
+        for(int k = model->adjacent_start[i]; k < model->adjacent_start[i + 1]; k++){
+            int block = z[model->adjacent_node[k]];
+            model->node_edges[block] += 1.0;
+            model->score[block] += model->difference[model->adjacent_edge[k]];
         }
 
         /* Score every block */
@@ -820,8 +672,8 @@ static int sbm_sweep(sbm_model *model, int *z, const int *order){
             }
         }
 
-        /* Best block: the first of the scores that are equal within the
-         * margin, so that rounding error cannot decide between tied blocks */
+        /* Best block: the highest score, the first among scores that are equal
+         * within the margin */
         int best = 0;
         for(int r = 1; r < K; r++){
             if(model->score[r] > model->score[best] + SBM_MARGIN){
@@ -847,9 +699,18 @@ static int sbm_sweep(sbm_model *model, int *z, const int *order){
 }
 
 /* One classification EM run from the labels `z` (updated in place).
- * Returns the objective of the final labels */
+ * Returns the objective of the final labels, and sets `model->converged` when
+ * the run ended without moves.
+ *
+ * A local search run that returns to the `incumbent` labels (the converged
+ * best solution) cannot end anywhere else: the parameters are those of the
+ * incumbent, which no node leaves. The run then stops, returns
+ * `incumbent_objective` (no improvement), and draws the random node order of
+ * the sweep it skips so that the random number stream is unchanged. Starts
+ * pass a NULL `incumbent` */
 static double sbm_cem(
-    sbm_model *model, int *z, int max_sweeps, xoshiro256_state *state
+    sbm_model *model, int *z, int max_sweeps, xoshiro256_state *state,
+    const int *incumbent, double incumbent_objective
 ){
 
     int changed = 1;
@@ -868,9 +729,26 @@ static double sbm_cem(
         /* Classification step */
         changed = sbm_sweep(model, z, model->order);
 
+        /* Back at the incumbent: nothing more can change */
+        if(incumbent != NULL && changed && sweep + 1 < max_sweeps){
+            int same = 1;
+            for(int i = 0; same && i < model->n; i++){
+                same = z[i] == incumbent[i];
+            }
+            if(same){
+                for(int i = 0; i < model->n; i++){
+                    model->order[i] = i;
+                }
+                sbm_shuffle(model->order, model->n, state);
+                model->converged = 1;
+                return incumbent_objective;
+            }
+        }
+
     }
 
     /* Without a move in the last sweep, the parameters already match `z` */
+    model->converged = !changed;
     if(changed){
         sbm_mstep(model, z);
     }
@@ -1041,16 +919,18 @@ static void sbm_merge_split_kick(
  * cannot differ (one block, or one block per node).
  *
  * `network_r` is a symmetric n x n double matrix of non-negative weights with
- * a zero diagonal. Inputs are checked in R.
+ * a zero diagonal; weights above `tolerance_r` are edges. `tau_r` is the
+ * precision of the normal prior on the edge probabilities (0: none). Inputs are
+ * checked in R.
  *
  * Returns a named list: membership, loglik, objective, start_objectives,
- * edge_probability (K x K), and weibull (2 x 2: within/between by
- * shape/scale; NA when the weights are not used).
+ * edge_probability (K x K), weights (2 x 2: within/between by mean/standard
+ * deviation; NA when the weights are not used).
  * ========================================================================= */
 SEXP r_estimate_sbm(
     SEXP network_r, SEXP blocks_r, SEXP nstart_r, SEXP ils_iterations_r,
     SEXP perturb_size_r, SEXP tolerance_r, SEXP max_sweeps_r, SEXP assortative_r,
-    SEXP seed_r
+    SEXP seed_r, SEXP tau_r
 ){
 
     /* Inputs */
@@ -1075,14 +955,14 @@ SEXP r_estimate_sbm(
     model.n = n;
     model.K = K;
     model.assortative = asLogical(assortative_r);
+    model.tau = asReal(tau_r);
     model.edge = (int *) R_alloc(cells, sizeof(int));
-    model.pooled = (double *) R_alloc(dyads, sizeof(double));
+    model.edge_i = (int *) R_alloc(dyads, sizeof(int));
+    model.edge_j = (int *) R_alloc(dyads, sizeof(int));
+    model.standardized = (double *) R_alloc(dyads, sizeof(double));
     model.probability = (double *) R_alloc(pairs, sizeof(double));
     model.log_absent = (double *) R_alloc(pairs, sizeof(double));
     model.logit = (double *) R_alloc(pairs, sizeof(double));
-    model.pi = (double *) R_alloc(K, sizeof(double));
-    model.log_pi = (double *) R_alloc(K, sizeof(double));
-    model.difference = (double *) R_alloc(cells, sizeof(double));
     model.counts = (int *) R_alloc(K, sizeof(int));
     model.order = (int *) R_alloc(n, sizeof(int));
     model.score = (double *) R_alloc(K, sizeof(double));
@@ -1108,20 +988,52 @@ SEXP r_estimate_sbm(
         model.edge[index] = weight[index] > tolerance;
     }
 
-    /* Log weights of all edges, and whether they differ */
+    /* Edges and their weights, and whether the weights differ */
     model.total_edges = 0;
     model.use_weights = 0;
     for(int j = 0; j < n; j++){
         for(int i = j + 1; i < n; i++){
             size_t index = i + (size_t) j * n;
             if(model.edge[index]){
-                double value = log(weight[index]);
-                if(model.total_edges > 0 && value != model.pooled[0]){
+                double value = weight[index];
+                if(model.total_edges > 0 && value != model.standardized[0]){
                     model.use_weights = 1;
                 }
-                model.pooled[model.total_edges++] = value;
+                model.edge_i[model.total_edges] = i;
+                model.edge_j[model.total_edges] = j;
+                model.standardized[model.total_edges++] = value;
             }
         }
+    }
+
+    /* Adjacency lists. Edges are in column-major order, so the neighbors of a
+     * node are added in increasing order */
+    size_t slots = 2 * (size_t) model.total_edges + 1;
+    model.adjacent_start = (int *) R_alloc((size_t) n + 1, sizeof(int));
+    model.adjacent_node = (int *) R_alloc(slots, sizeof(int));
+    model.adjacent_edge = (int *) R_alloc(slots, sizeof(int));
+    model.difference = (double *) R_alloc((size_t) model.total_edges + 1, sizeof(double));
+    int *cursor = (int *) R_alloc(n, sizeof(int));
+    for(int i = 0; i <= n; i++){
+        model.adjacent_start[i] = 0;
+    }
+    for(int e = 0; e < model.total_edges; e++){
+        model.adjacent_start[model.edge_i[e] + 1]++;
+        model.adjacent_start[model.edge_j[e] + 1]++;
+    }
+    for(int i = 0; i < n; i++){
+        model.adjacent_start[i + 1] += model.adjacent_start[i];
+        cursor[i] = model.adjacent_start[i];
+    }
+    for(int e = 0; e < model.total_edges; e++){
+        int a = model.edge_i[e], b = model.edge_j[e];
+        model.adjacent_node[cursor[a]] = b;
+        model.adjacent_edge[cursor[a]++] = e;
+        model.adjacent_node[cursor[b]] = a;
+        model.adjacent_edge[cursor[b]++] = e;
+    }
+    for(int e = 0; e < model.total_edges; e++){
+        model.difference[e] = 0.0;
     }
 
     /* Overall edge probability */
@@ -1130,27 +1042,46 @@ SEXP r_estimate_sbm(
         fmax(density, SBM_PROBABILITY_MINIMUM), 1.0 - SBM_PROBABILITY_MINIMUM
     );
 
-    /* Weibull samples: log weights relative to the largest, shared by both */
-    double maximum = R_NegInf;
-    for(int e = 0; e < model.total_edges; e++){
-        if(model.pooled[e] > maximum){
-            maximum = model.pooled[e];
+    /* Standardized weights: divided by the largest, then centered and scaled to
+     * unit variance (so that nothing overflows or loses precision) */
+    model.prior_weight =
+        model.total_edges > 0 ? SBM_PRIOR / model.total_edges : 0.0;
+    model.top = 1.0;
+    model.offset = 0.0;
+    model.spread = 1.0;
+    model.log_shift = 0.0;
+    model.sum_standardized = 0.0;
+    model.sum_square = 0.0;
+    if(model.use_weights){
+        double maximum = 0.0, mean = 0.0, square = 0.0;
+        for(int e = 0; e < model.total_edges; e++){
+            if(model.standardized[e] > maximum){
+                maximum = model.standardized[e];
+            }
         }
-    }
-    double *centered = (double *) R_alloc(model.total_edges, sizeof(double));
-    double *power = (double *) R_alloc(model.total_edges, sizeof(double));
-    for(int e = 0; e < model.total_edges; e++){
-        centered[e] = model.pooled[e] - maximum;
-    }
-    for(int s = 0; s < 2; s++){
-        model.log_density[s] = (double *) R_alloc(model.total_edges, sizeof(double));
-        model.sample[s].own = (int *) R_alloc(model.total_edges, sizeof(int));
-        model.sample[s].n_all = model.total_edges;
-        model.sample[s].centered = centered;
-        model.sample[s].power = power;
-        model.sample[s].maximum = maximum;
-        model.sample[s].prior_weight =
-            model.total_edges > 0 ? SBM_PRIOR / model.total_edges : 0.0;
+        for(int e = 0; e < model.total_edges; e++){
+            model.standardized[e] /= maximum;
+            mean += model.standardized[e];
+        }
+        mean /= model.total_edges;
+        for(int e = 0; e < model.total_edges; e++){
+            double centered = model.standardized[e] - mean;
+            square += centered * centered;
+        }
+        double spread = sqrt(square / model.total_edges);
+        if(spread > 0.0){
+            for(int e = 0; e < model.total_edges; e++){
+                model.standardized[e] = (model.standardized[e] - mean) / spread;
+                model.sum_standardized += model.standardized[e];
+                model.sum_square += model.standardized[e] * model.standardized[e];
+            }
+            model.top = maximum;
+            model.offset = mean;
+            model.spread = spread;
+            model.log_shift = log(maximum) + log(spread);
+        }else{
+            model.use_weights = 0;
+        }
     }
 
     /* Current and best labels */
@@ -1166,6 +1097,7 @@ SEXP r_estimate_sbm(
 
     /* Multi-start */
     double best_objective = R_NegInf;
+    int best_converged = 0;
     for(int start = 0; start < nstart; start++){
 
         R_CheckUserInterrupt();
@@ -1177,12 +1109,13 @@ SEXP r_estimate_sbm(
             sbm_unequal_start(z, n, K, nodes, &state);
         }
 
-        double objective = sbm_cem(&model, z, max_sweeps, &state);
+        double objective = sbm_cem(&model, z, max_sweeps, &state, NULL, 0.0);
         start_objectives[start] = objective;
 
         /* Keep the best solution */
         if(start == 0 || objective > best_objective + SBM_MARGIN){
             best_objective = objective;
+            best_converged = model.converged;
             for(int i = 0; i < n; i++){
                 best_z[i] = z[i];
             }
@@ -1209,9 +1142,13 @@ SEXP r_estimate_sbm(
         }
 
         /* Accept only improvements */
-        double objective = sbm_cem(&model, z, max_sweeps, &state);
+        double objective = sbm_cem(
+            &model, z, max_sweeps, &state,
+            best_converged ? best_z : NULL, best_objective
+        );
         if(objective > best_objective + SBM_MARGIN){
             best_objective = objective;
+            best_converged = model.converged;
             for(int i = 0; i < n; i++){
                 best_z[i] = z[i];
             }
@@ -1234,12 +1171,15 @@ SEXP r_estimate_sbm(
         REAL(probability_r)[cell] = model.probability[cell];
     }
 
-    /* Weibull parameters (column-major: shapes, then scales) */
-    SEXP weibull_r = PROTECT(allocMatrix(REALSXP, 2, 2));
-    REAL(weibull_r)[0] = model.shape[0];
-    REAL(weibull_r)[1] = model.shape[1];
-    REAL(weibull_r)[2] = model.scale[0];
-    REAL(weibull_r)[3] = model.scale[1];
+    /* Mean and standard deviation of the weights (column-major: means, then
+     * standard deviations) */
+    SEXP weights_r = PROTECT(allocMatrix(REALSXP, 2, 2));
+    for(int s = 0; s < 2; s++){
+        REAL(weights_r)[s] = model.use_weights ?
+            model.top * (model.offset + model.spread * model.mean[s]) : NA_REAL;
+        REAL(weights_r)[s + 2] = model.use_weights ?
+            model.top * model.spread * sqrt(model.variance[s]) : NA_REAL;
+    }
 
     SEXP loglik_r = PROTECT(ScalarReal(model.loglik));
     SEXP objective_r = PROTECT(ScalarReal(model.objective));
@@ -1247,7 +1187,7 @@ SEXP r_estimate_sbm(
     /* Named return list */
     const char *names[] = {
         "membership", "loglik", "objective", "start_objectives",
-        "edge_probability", "weibull", ""
+        "edge_probability", "weights", ""
     };
     SEXP result = PROTECT(mkNamed(VECSXP, names));
     SET_VECTOR_ELT(result, 0, membership_r);
@@ -1255,9 +1195,9 @@ SEXP r_estimate_sbm(
     SET_VECTOR_ELT(result, 2, objective_r);
     SET_VECTOR_ELT(result, 3, start_objectives_r);
     SET_VECTOR_ELT(result, 4, probability_r);
-    SET_VECTOR_ELT(result, 5, weibull_r);
+    SET_VECTOR_ELT(result, 5, weights_r);
 
-    /* start_objectives, membership, probability, weibull, loglik, objective,
+    /* start_objectives, membership, probability, weights, loglik, objective,
      * result */
     UNPROTECT(7);
 

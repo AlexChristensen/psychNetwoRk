@@ -9,11 +9,12 @@ estimate_sbm(
   blocks,
   assortative = TRUE,
   nstart = 100,
-  ils_iterations = 50,
+  ils_iterations = 500,
   perturb_size = 4,
   tolerance = 0.00000001,
   max_sweeps = 100,
-  seed = NULL
+  seed = NULL,
+  tau = 300
 )
 }
 \arguments{
@@ -38,7 +39,7 @@ Number of random starts. Defaults to \code{100}.}
 
 \item{ils_iterations}{Numeric (length = 1).
 Number of local search iterations on the best solution across the random
-starts. Use \code{0} to skip the local search. Defaults to \code{50}.}
+starts. Use \code{0} to skip the local search. Defaults to \code{500}.}
 
 \item{perturb_size}{Numeric (length = 1).
 Number of nodes moved to a different block in the local search iterations
@@ -56,6 +57,15 @@ Maximum number of sweeps over the nodes in each EM run. Defaults to
 \item{seed}{Numeric (length = 1).
 Seed for reproducible results. Defaults to \code{NULL} (random results).
 A seeded call does not change the R session's random number stream.}
+
+\item{tau}{Numeric (length = 1).
+Precision (inverse variance) of a normal prior that pulls the edge
+probability of every pair of blocks toward the edge density of its class:
+pairs of the same block toward the density within blocks, and pairs of
+different blocks toward the density between blocks. Larger values shrink more
+(a very large value gives every class a single probability) and \code{0}
+turns the prior off. Must be finite. The default of \code{300} is a standard deviation of
+about 0.058. Defaults to \code{300}.}
 }
 \value{
 Returns a list of class \code{"pn_sbm"} containing:
@@ -74,8 +84,9 @@ value that was maximized}
 \item{edge_probability}{Estimated \code{blocks x blocks} matrix of edge
 probabilities, in the order of the block numbers}
 
-\item{weibull}{Matrix of estimated Weibull \code{shape} and \code{scale}
-parameters of the edge weights \code{within} and \code{between} blocks}
+\item{weights}{Matrix of the estimated \code{mean} and standard deviation
+(\code{sd}) of the edge weights \code{within} and \code{between} blocks
+(in the units of the absolute weights of \code{network})}
 
 \item{assortative}{Whether the parameters were required to be assortative}
 }
@@ -89,39 +100,48 @@ Expectation-Maximization (EM) with many random starts followed by a local
 search.
 }
 \details{
-\strong{Model.} Each node \eqn{i} belongs to a block \eqn{z_i}, with block
-proportions \eqn{\pi}. An edge between nodes \eqn{i} and \eqn{j} exists with
+\strong{Model.} Each node \eqn{i} belongs to a block \eqn{z_i}, and every
+block is equally likely (the block sizes are not estimated, so blocks of
+equal and unequal sizes are favored equally). An edge between nodes
+\eqn{i} and \eqn{j} exists with
 probability \eqn{P_{z_i z_j}}, where \eqn{P} is a symmetric
 \code{blocks x blocks} matrix. The absolute weight of an existing edge
-follows a Weibull distribution with shape and scale parameters for edges
-within blocks (\eqn{z_i = z_j}) and for edges between blocks.
+follows a normal distribution with a mean and variance for edges within
+blocks (\eqn{z_i = z_j}) and for edges between blocks.
 
 \strong{Objective.} The complete-data log-likelihood
 
 \deqn{\sum_{i < j} \left[E_{ij} \left(\log P_{z_i z_j} +
-\log f_{ij}(w_{ij})\right) + (1 - E_{ij}) \log (1 - P_{z_i z_j})\right] +
-\sum_i \log \pi_{z_i}}
+\log f_{ij}(w_{ij})\right) + (1 - E_{ij}) \log (1 - P_{z_i z_j})\right] -
+n \log K}
 
-(where \eqn{E_{ij}} indicates an edge and \eqn{f_{ij}} is the Weibull
-density within or between blocks) plus the log of a weak prior is maximized
-over both the block labels and the parameters. The prior adds one
+(where \eqn{E_{ij}} indicates an edge, \eqn{f_{ij}} is the normal
+density within or between blocks, and \eqn{K} is the number of blocks) plus
+the log of a prior is maximized over both the block labels and the
+parameters. The prior has two parts. A weak part adds one
 pseudo-observation to each estimate: one pair of nodes with the overall
 edge probability to every element of \eqn{P}, and the weights of all edges,
-with a total weight of one, to both Weibull distributions. For example, an
-element of \eqn{P} with \eqn{E} edges among \eqn{N} pairs of nodes is
+with a total weight of one, to both normal distributions. An element of
+\eqn{P} with \eqn{E} edges among \eqn{N} pairs of nodes is then
 estimated as \eqn{(E + d) / (N + 1)}, where \eqn{d} is the overall edge
 probability (kept between 1e-06 and 1 - 1e-06). Estimates therefore remain
-defined when a block or class of edges has little or no data.
+defined when a block or class of edges has little or no data. The second
+part, controlled by \code{tau}, is a normal prior on every element of
+\eqn{P} with mean at the edge probability of its class (the density within
+blocks for the diagonal, the density between blocks for the rest, both
+recomputed from the current blocks) and precision \code{tau}. It stabilizes
+the estimates of small blocks, which have few pairs of nodes, and each
+element of \eqn{P} then maximizes
+\eqn{E \log P + (N - E) \log (1 - P) - \tau (P - c)^2 / 2}.
 
-The Weibull shape is limited to the range 0.05 to 20. A network without
-edges, or with edge weights that are all equal (e.g., a binary network), is
-partitioned using the edges only, and the Weibull parameters are \code{NA}.
+A network without edges, or with edge weights that are all equal (e.g., a
+binary network), is partitioned using the edges only, and the weight
+parameters are \code{NA}.
 
 \strong{Assortative structure.} With \code{assortative = TRUE}, the
 parameters are estimated subject to \eqn{P_{rr} \ge P_{rs}} for every
-\eqn{s \ne r} and to a mean weight (\eqn{\mathrm{scale} \times
-\Gamma(1 + 1 / \mathrm{shape})}) within blocks that is not smaller than the
-mean weight between blocks. Parameters that would break a requirement are set
+\eqn{s \ne r} and to a mean weight within blocks that is not smaller than
+the mean weight between blocks. Parameters that would break a requirement are set
 equal at their boundary (equal edge probabilities, or equal mean weights).
 Many equal values suggest that the network does not have an assortative
 structure with this number of blocks.

@@ -31,4 +31,4 @@ NeedsCompilation: yes
 Imports: igraph, glasso, methods, stats, utils
 Copyright: See inst/COPYRIGHTS for details
 BugReports: https://github.com/AlexChristensen/psychNetwoRk/issues
-Config/roxygen2/version: 8.1.1
+Config/roxygen2/version: 8.1.2

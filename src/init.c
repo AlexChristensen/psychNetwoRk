@@ -10,7 +10,7 @@ extern SEXP r_xoshiro_weighted_shuffle(SEXP r_vector, SEXP r_prob, SEXP r_seed);
 extern SEXP r_xoshiro_shuffle_replace(SEXP r_vector, SEXP r_size, SEXP r_seed);
 extern SEXP proximity_pass_c(SEXP nodes_r, SEXP ring_r, SEXP budget_r, SEXP pair_rows_r, SEXP pair_cols_r, SEXP pair_counts_r);
 extern SEXP swapping_pass_c(SEXP nodes_r, SEXP ring_r, SEXP budget_r, SEXP total_budget_r);
-extern SEXP r_estimate_sbm(SEXP network_r, SEXP blocks_r, SEXP nstart_r, SEXP ils_iterations_r, SEXP perturb_size_r, SEXP tolerance_r, SEXP max_sweeps_r, SEXP assortative_r, SEXP seed_r);
+extern SEXP r_estimate_sbm(SEXP network_r, SEXP blocks_r, SEXP nstart_r, SEXP ils_iterations_r, SEXP perturb_size_r, SEXP tolerance_r, SEXP max_sweeps_r, SEXP assortative_r, SEXP seed_r, SEXP tau_r);
 
 
 // Register native routine
@@ -54,7 +54,7 @@ static const R_CallMethodDef CallEntries[] = {
     {
         "r_estimate_sbm",
         (DL_FUNC)&r_estimate_sbm,
-         9
+         10
     },
     {NULL, NULL, 0}
 

@@ -146,7 +146,7 @@ print.pn_sbm <- function(x, ...)
 }
 
 # Summary `pn_sbm`
-# Updated 28.11.2026
+# Updated 03.12.2026
 #' @export
 summary.pn_sbm <- function(object, ...)
 {
@@ -155,8 +155,8 @@ summary.pn_sbm <- function(object, ...)
   print.pn_sbm(object)
 
   # Edge weights
-  pn_section("Weibull parameters of edge weights")
-  print(round(object$weibull, 3))
+  pn_section("Normal parameters of edge weights")
+  print(round(object$weights, 3))
 
   # Block membership
   pn_section("Membership")
