@@ -66,15 +66,19 @@
 #' increasingly so in sparser networks. Defaults to \code{1}.
 #'
 #' @param negative_proportion Numeric (length = 1).
-#' Proportion of between-community edges assigned a negative sign (inhibitory
-#' connections). Each between-community edge is independently signed negative
-#' with this probability (i.e., a Bernoulli draw per edge), so the realized
-#' proportion will vary around the specified value. Must be between 0 and 1.
-#' Applies only to between-community edges; all within-community edges are
-#' positive. If not provided, a value is sampled from a truncated normal
-#' distribution reflecting the empirical distribution of true negative partial
-#' correlations across 194 psychometric networks: mean = 0.34, SD = 0.086,
-#' bounded to \eqn{[0.083, 0.55]}.
+#' Proportion of all edges that are negative (inhibitory connections). Only
+#' between-community edges can be negative (all within-community edges are
+#' positive), so each between-community edge is independently signed negative
+#' with probability \code{negative_proportion} divided by the proportion of
+#' edges that are between communities (a Bernoulli draw per edge), and the
+#' realized proportion varies around the specified value. A warning is given
+#' when the specified value exceeds the proportion of edges that are between
+#' communities (all between-community edges are then negative). Must be
+#' between 0 and 1. If not provided, a value is sampled from a truncated normal
+#' distribution reflecting the empirical distribution of the proportion of
+#' negative edges among the edges selected by regularized (EBICglasso) and
+#' Bayesian (BGGM) estimation across 194 psychometric networks: mean = 0.19,
+#' SD = 0.14, bounded to \eqn{[0, 0.60]}.
 #'
 #' @param diffusion Numeric (length = 1).
 #' Controls the minimum proportion of the top-ranked edges (by absolute
@@ -114,19 +118,22 @@
 #' Both values must be in \eqn{[-2, 2]}.
 #'
 #' @param target_condition Numeric (length = 1).
-#' Target condition number (computed via \code{\link{kappa}} with
-#' \code{exact = TRUE}) used when ridge regularization is required to recover
-#' a positive definite precision matrix. The smallest ridge penalty
-#' \eqn{\lambda} that brings the condition number to this target is found via
-#' root-finding (\code{\link{uniroot}}), subject to a maximum shrinkage of
-#' approximately 23\% following Peeters et al. (2020). After conditioning,
-#' the Weibull parameters are re-estimated by maximum likelihood from the
-#' conditioned edge weights and re-checked against the empirical bounds (a
-#' warning is sent if they fall outside the bounds). Draws whose population
-#' correlation matrix has a condition number greater than
-#' \code{target_condition + 1} are rejected. Lower values produce
-#' better-conditioned (more stable) matrices. Defaults to \code{30}. Values up
-#' to \code{100} are accepted but not recommended.
+#' Target condition number (computed via \code{\link{kappa}} with \code{exact = TRUE}) of the
+#' population correlation matrix. When the population correlation matrix is not
+#' positive definite or its condition number exceeds this target, the network is
+#' conditioned: the smallest ridge penalty \eqn{\lambda} added to the (unit)
+#' diagonal of the precision matrix that makes the matrix positive definite and
+#' brings the condition number to the target is found via root-finding
+#' (\code{\link{uniroot}}; the approach follows Peeters et al., 2020).
+#' Conditioning multiplies all edge weights by the same factor,
+#' \eqn{1 / (1 + \lambda)}, returned as \code{convergence$shrinkage}, and draws
+#' are not rejected for their condition number. The Weibull parameters returned
+#' are those the edge weights were generated from, before conditioning. Lower
+#' values give better-conditioned (more stable) matrices with more shrinkage of
+#' the edge weights. The default of \code{20} lies between the median condition
+#' numbers of the EBICglasso and BGGM networks (13 to 16) and of the sample
+#' correlation matrices (23) of the empirical networks. Values up to \code{100}
+#' are accepted but not recommended. Defaults to \code{20}.
 #'
 #' @param max_correlation Numeric (length = 1).
 #' Maximum allowed absolute pairwise correlation in the population
@@ -239,9 +246,9 @@
 #'   \code{blocks}) for each node
 #'   \item \code{density_matrix} --- The \code{blocks x blocks} density matrix
 #'   as supplied
-#'   \item \code{negative_proportion} --- The proportion of between-community
-#'   edges assigned a negative sign, either as supplied or as sampled from the
-#'   empirical distribution
+#'   \item \code{negative_proportion} --- The proportion of all edges
+#'   requested to be negative (only between-community edges can be negative),
+#'   either as supplied or as sampled from the empirical distribution
 #'   \item \code{diffusion} --- Numeric vector of length 2 giving the
 #'   within-block reservation range as a proportion of within-community edges,
 #'   on the internal scale used by the sampler (i.e., \code{range(1 -
@@ -251,8 +258,9 @@
 #'   within-community slots filled from the top-ranked draws.
 #'   \item \code{weibull} --- Named numeric vector of length 2 giving the
 #'   Weibull \code{shape} and \code{scale} parameters of the absolute edge
-#'   weight distribution actually used. If ridge conditioning was applied,
-#'   these are re-estimated from the conditioned network via MLE.
+#'   weight distribution of all possible edges that the edge weights were
+#'   drawn from (before the selection of edges for the network and before any
+#'   ridge conditioning, which rescales the weights by \code{convergence$shrinkage}).
 #'   \item \code{omega} --- Smallworldness omega statistic of the generated
 #'   network (Telesford et al., 2011). Values near zero indicate small-world
 #'   structure; negative values indicate lattice-like structure; positive
@@ -276,13 +284,14 @@
 #'     \item \code{rejections} --- Character vector of length
 #'     \code{max_iterations} recording the rejection reason for each failed
 #'     attempt; entries for successful or unused iterations are empty strings.
-#'     Common reasons include disconnected graph structure, condition number
-#'     exceeding \code{target_condition}, maximum correlation exceeding
-#'     \code{max_correlation}, and Weibull parameters falling outside empirical
-#'     bounds after ridge conditioning.
-#'     \item \code{lambda} --- Ridge regularization parameter \eqn{\lambda}
-#'     added to the diagonal of the precision matrix to ensure positive
-#'     definiteness; \code{NA} if no conditioning was required
+#'     Common reasons include disconnected graph structure and maximum
+#'     correlation exceeding \code{max_correlation}.
+#'     \item \code{lambda} --- Ridge penalty \eqn{\lambda} added to the unit diagonal of the
+#'     precision matrix to ensure positive definiteness and the target condition
+#'     number (edge weights are multiplied by \eqn{1 / (1 + \lambda)}); \code{NA} if
+#'     no conditioning was required
+#'     \item \code{shrinkage} --- Factor that all edge weights were multiplied by
+#'     through ridge conditioning (1 if no conditioning was required)
 #'     \item \code{condition} --- Condition number of the final population
 #'     correlation matrix \code{population_correlation}, computed via \code{kappa} with
 #'     \code{exact = TRUE}
@@ -336,7 +345,7 @@
 #'   density_matrix = dm_pairwise
 #' )
 #'
-#' # Fix the proportion of negative between-community edges
+#' # Fix the proportion of negative edges (between-community edges only)
 #' result <- simulate_sbm(
 #'   nodes = 6,
 #'   blocks = 3,
@@ -375,7 +384,7 @@
 #' \emph{Nature Human Behaviour}.
 #' \doi{10.1038/s41562-025-02314-2}
 #'
-#' \strong{Maximum ridge shrinkage bound} \cr
+#' \strong{Ridge regularization to a condition number} \cr
 #' Peeters, C. F., van de Wiel, M. A., & van Wieringen, W. N. (2020).
 #' The spectral condition number plot for regularization parameter evaluation.
 #' \emph{Computational Statistics}, \emph{35}(2), 629--646.
@@ -383,13 +392,13 @@
 #' @export
 #'
 # Simulate SBM GGM data ----
-# Updated 27.11.2026
+# Updated 04.12.2026
 simulate_sbm <- function(
     nodes, blocks, density_matrix,
     snr = 1, diffusion = 0, diffusion_range = NULL,
     negative_proportion, sample_size,
     skew = 0, skew_range = NULL,
-    target_condition = 30, max_correlation = 0.80,
+    target_condition = 20, max_correlation = 0.80,
     max_iterations = 100, seed = NULL
 )
 {
@@ -399,9 +408,9 @@ simulate_sbm <- function(
   on.exit(seed_end(seed_token), add = TRUE)
 
   # Check for missing negative proportion
-  # (empirical values, bounded to [0.083, 0.55])
+  # (empirical values, bounded to [0, 0.60])
   if(missing(negative_proportion)){
-    negative_proportion <- default_negative_proportion(0.55)
+    negative_proportion <- default_negative_proportion(0.60)
   }
 
   # Check for input errors
@@ -458,6 +467,19 @@ simulate_sbm <- function(
   iter <- loop$iterations
   rejections <- loop$rejections
 
+  # Warn if the proportion of negative edges is not reachable
+  # (only between-community edges can be negative)
+  if(negative_proportion > output$negative_available){
+    warning(
+      paste0(
+        "`negative_proportion` (", round(negative_proportion, 3), ") cannot be ",
+        "reached: only ", round(output$negative_available, 3), " of the edges are ",
+        "between communities (the only edges that can be negative), so every ",
+        "between-community edge was set negative"
+      ), call. = FALSE
+    )
+  }
+
   # Generate data
   data_output <- simulate_data(
     n = sample_size, p = total_nodes, R = output$R, skew = skew, skew_range = skew_range
@@ -485,6 +507,7 @@ simulate_sbm <- function(
         iterations = iter,
         rejections = rejections,
         lambda = output$lambda,
+        shrinkage = output$shrinkage,
         condition = output$condition
       )
     )
@@ -505,7 +528,7 @@ simulate_sbm <- function(
 # snr = 1; negative_proportion = 0.35
 # skew = 0; skew_range = NULL
 # diffusion = 0.05; diffusion_range = NULL
-# target_condition = 10;
+# target_condition = 20;
 # max_correlation = 0.80; max_iterations = 100
 
 #' @noRd
@@ -664,7 +687,7 @@ generate_sbm <- function(
 
 #' @noRd
 # SBM weight generation ----
-# Updated 18.11.2026
+# Updated 04.12.2026
 sbm_weights <- function(
     block_matrix, membership, membership_matrix,
     snr, total_nodes, negative_proportion,
@@ -716,11 +739,19 @@ sbm_weights <- function(
   ## (avoid negative indexing; -integer(0) would drop every edge when none are reserved)
   remaining_weights <- shuffle(edges[seq_along(edges) > within_reserved])
 
+  # Proportion of edges that can be negative (only between-community edges
+  # are negative, so at most `n_between / total_edges` of all edges)
+  negative_available <- n_between / total_edges
+
   # Check that there is between weights to assign
   if(n_between > 0){
 
+    # Probability that a between-community edge is negative such that
+    # `negative_proportion` of ALL edges is negative (capped at one)
+    between_negative <- min(1, negative_proportion / negative_available)
+
     # Get signs
-    signs <- swiftelse(runif_xoshiro(n_between) < negative_proportion, -1, 1)
+    signs <- swiftelse(runif_xoshiro(n_between) < between_negative, -1, 1)
 
     # Set between-community edges
     block_matrix[lower_triangle][!membership_lower & block_lower] <-
@@ -790,7 +821,13 @@ sbm_weights <- function(
 
   # Return results
   return(
-    c(output, list(membership = membership, diffusion = diffusion))
+    c(
+      output,
+      list(
+        membership = membership, diffusion = diffusion,
+        negative_available = negative_available
+      )
+    )
   )
 
 }

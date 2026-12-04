@@ -75,7 +75,8 @@ Generates GGM data from a small-world topology via a three-stage process closely
 | `density` | Target edge density after pruning |
 | `rewire` | Rewiring probability (small-world regime: ~0.01–0.30) |
 | `snr` | Signal-to-noise ratio $\bar{\lvert w \rvert} / \mathrm{SD}(\lvert w \rvert)$; default `1` |
-| `negative_proportion` | Fraction of edges signed negative; default drawn from empirical distribution |
+| `negative_proportion` | Fraction of edges signed negative; default drawn from the empirical distribution among selected edges (mean 0.19, SD 0.14) |
+| `sign_balance` | Probability that an edge keeps the sign from the node flips: `1` is a structurally balanced network, `0` is independent signs; default sampled from the empirical distribution (EBICglasso networks are mostly balanced, BGGM networks resemble independent signs) |
 | `sample_size` | Number of observations to generate |
 | `skew` / `skew_range` | Per-variable skew in $[-2, 2]$; default `0` |
 
@@ -100,7 +101,7 @@ Generates GGM data with explicit community (block) structure, where edge density
 
 **Edge weights and diffusion.** Absolute weights are drawn from a Weibull distribution via `weibull_parameters()`. The `diffusion` parameter controls the minimum fraction of high-weight edges reserved for within-community positions: `1 - diffusion` of within-community slots are filled from the top-ranked weight draws, with the remaining slots drawn randomly. Because random draws can also land within communities by chance, the actual within-community weight advantage typically exceeds `1 - diffusion`. Newman-Girvan modularity $Q$ (returned in `parameters`) summarizes the community contrast actually achieved.
 
-**Between-community sign.** Each between-community edge is independently signed negative with probability `negative_proportion`, modeling inhibitory connections. Within-community edges are always positive.
+**Between-community sign.** Only between-community edges are negative, modeling inhibitory connections; within-community edges are always positive. Each between-community edge is independently signed negative with probability `negative_proportion` divided by the proportion of edges that are between communities, so `negative_proportion` is the proportion of *all* edges that are negative (a warning is given when it exceeds the proportion of between-community edges).
 
 | Argument | Description |
 |---|---|
@@ -108,7 +109,7 @@ Generates GGM data with explicit community (block) structure, where edge density
 | `blocks` | Number of community blocks |
 | `density_matrix` | `blocks × blocks` symmetric matrix of edge probabilities |
 | `snr` | Signal-to-noise ratio; default `1` |
-| `negative_proportion` | Fraction of between-community edges signed negative; default from empirical distribution |
+| `negative_proportion` | Fraction of all edges signed negative (between-community edges only); default drawn from the empirical distribution among selected edges (mean 0.19, SD 0.14) |
 | `diffusion` | Controls the floor on within-community weight concentration: `1 - diffusion` of within-community edges are reserved for the top-ranked weights; default `0` |
 | `diffusion_range` | If provided, `diffusion` is drawn uniformly from this interval each call |
 | `seed` | Seed for reproducible results (default `NULL`, random) |
@@ -209,9 +210,9 @@ result <- add_population_error(
 
 The shared simulation pipeline is implemented in `helpers_simulation.R` and handles tasks common to both `simulate_smallworld()` and `simulate_sbm()`.
 
-**`generate_edges()`** draws absolute edge weights from a Weibull distribution parameterized by `weibull_parameters()`. Draws are repeated until no weight exceeds the empirical maximum ($\approx 0.845$), and are then sampled proportionally to $w^2$ (preferring larger weights for occupied edges). The Weibull parameters are restricted to empirical bounds (shape $\in [0.70, 1.70]$, scale $\in [0.03, 0.19]$); draws outside these bounds are discarded.
+**`generate_edges()`** draws absolute edge weights from a Weibull distribution parameterized by `weibull_parameters()`. Draws are repeated until no weight exceeds the empirical maximum ($\approx 0.845$), and are then sampled proportionally to $w^3$ to select the occupied edges (a size-biased selection, calibrated to the edges retained by EBICglasso and BGGM in the empirical networks). The Weibull parameters are restricted to empirical bounds (shape $\in [0.70, 1.70]$, scale $\in [0.03, 0.19]$); draws outside these bounds are discarded.
 
-**`condition_network()`** recovers positive definiteness by adding a minimal ridge penalty $\lambda$ to the diagonal of the precision matrix via `uniroot()`, targeting a user-specified condition number. Maximum shrinkage is capped at approximately 23% following Peeters et al. (2020).
+**`condition_network()`** adds the smallest ridge penalty $\lambda$ to the unit diagonal of the precision matrix (via `uniroot()`) that makes the matrix positive definite and brings its condition number to `target_condition` (default `20`; applied whenever the network is not positive definite or exceeds the target, following Peeters et al., 2020). This multiplies all edge weights by $1 / (1 + \lambda)$, reported as `convergence$shrinkage`; draws are not rejected for their condition number.
 
 **`simulate_data()`** generates multivariate normal observations via a Cholesky decomposition of the population correlation matrix $\mathbf{R}$, then applies variable-level skew transformations. Skew values are rounded to the nearest 0.05 increment within $[-2, 2]$; if `skew_range` is provided, each variable's skew is drawn from the values in the interval (increments of 0.05). Skew is the population skew (the transformation is fitted on the standard normal distribution); negative skew is the reflection of positive skew, so skewing never changes the sign of a variable's correlations, and skewed variables are standardized with population moments.
 

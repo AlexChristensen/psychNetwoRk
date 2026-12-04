@@ -1,5 +1,60 @@
 Version 0.1.0
 
+o CHANGE: `simulate_sbm()` and `simulate_smallworld()` no longer reject draws
+  for their condition number. Ridge conditioning now applies whenever the
+  population correlation matrix is not positive definite or its condition
+  number exceeds `target_condition` (previously only when it was not positive
+  definite, and draws above `target_condition + 1` were rejected: about 10% of
+  attempts at the old default across the empirical network sizes and
+  densities). Conditioning multiplies all edge weights by one factor
+  (`parameters$convergence$shrinkage`), and the root search no longer stops at
+  a ridge of 0.30 (the "Ill-conditioned" rejection is now only a numerical
+  safeguard and did not occur in simulations). The ridge
+  `lambda` is now added to the unit diagonal of the precision matrix, so the
+  weights are multiplied by 1 / (1 + `lambda`)
+
+o CHANGE: The default `target_condition` is now 20 (previously 30). Across the
+  empirical network sizes and densities, the condition numbers of conditioned
+  networks at 20 are closer to those of the EBICglasso (median 16.5) and BGGM
+  (13.0) networks, mean edge-weight shrinkage was 2% greater, and fewer draws
+  were rejected for exceeding `max_correlation` (about 1% against 7% to 12%)
+
+o NEW: `sign_balance` in `simulate_smallworld()` sets the probability that an
+  edge keeps the sign from the node flips (1 = structurally balanced network,
+  as before; 0 = independent signs), and the remaining edges have their signs
+  redrawn independently. Structurally balanced networks have the same
+  eigenvalues as all-positive networks, so they were the hardest case for a
+  positive definite precision matrix. In simulations with 20 to 30 nodes and
+  density 0.4, ridge conditioning was needed for 70% to 90% of the balanced
+  networks, against 0% to 13% with independent signs when 34% of the edges
+  were negative, and against 20% to 60% when 20% were negative (fewer negative
+  edges are closer to an all-positive network). The default is sampled from
+  the empirical distribution of balanced triangles in the EBICglasso and BGGM
+  networks (mean 0.59), so simulated networks are no longer always balanced
+
+o NEW: `parameters$convergence$shrinkage` in `simulate_sbm()` and
+  `simulate_smallworld()` is the factor that ridge conditioning multiplied all
+  edge weights by (1 if no conditioning was required; as low as 0.6 for 30
+  nodes and density 0.6). The `weibull` parameters are those the edge weights
+  were generated from, before conditioning; the post-conditioning refit and
+  bounds check were removed because the Weibull describes all possible edges,
+  not the retained edges
+
+o CHANGE: The default `negative_proportion` in `simulate_sbm()` and
+  `simulate_smallworld()` now follows the proportion of negative edges among
+  the edges selected by EBICglasso and BGGM across the empirical networks
+  (mean = 0.19, SD = 0.14, bounded to [0, 0.60] and [0, 0.50], respectively).
+  The previous default (mean = 0.34, SD = 0.086) was the proportion among all
+  edges of the sample partial correlation matrices, which includes the edges
+  that are not selected and are negative about as often as positive
+
+o CHANGE: `negative_proportion` in `simulate_sbm()` is now the proportion of
+  all edges that are negative (previously, the probability that a
+  between-community edge is negative, which gave about a third as many
+  negative edges overall). Only between-community edges can be negative, so
+  a warning is given when `negative_proportion` exceeds the proportion of
+  edges that are between communities
+
 o NEW: `estimate_sbm()` estimates the block membership of a weighted network
   with a known number of blocks. Its stochastic block model has an edge
   probability for every block and pair of blocks, so blocks may differ in size

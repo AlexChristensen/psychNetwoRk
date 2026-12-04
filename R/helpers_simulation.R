@@ -4,15 +4,16 @@
 
 #' @noRd
 # Bounds for Weibull distribution
-# Updated 20.11.2026
+# Returns `TRUE` for each shape and scale pair outside of the bounds
+# Updated 04.12.2026
 check_bounds <- function(shape, scale)
 {
-  # The bounds were derived from the 222 empirical datasets
+  # The bounds were derived from the 194 empirical datasets
   # from Huth et al. (2025), representing most "standard"
   # conditions that occur in empirical data (round up and down)
   # These ranges will be updated as more empirical data
   # are aggregated
-  any((shape < 0.70) | (shape > 1.70) | (scale < 0.03) | (scale > 0.19))
+  (shape < 0.70) | (shape > 1.70) | (scale < 0.03) | (scale > 0.19)
 }
 
 #' @noRd
@@ -38,7 +39,7 @@ feasible_weibull <- function(nodes, snr, warn = TRUE)
   scale <- predicted[["scale"]] + weibull_weights$scale$residuals
 
   # Keep parameters within bounds
-  keep <- !((shape < 0.70) | (shape > 1.70) | (scale < 0.03) | (scale > 0.19))
+  keep <- !check_bounds(shape, scale)
 
   # Warn and fall back to all bootstrapped parameters if none are within bounds
   if(!any(keep)){
@@ -138,8 +139,15 @@ generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
 }
 
 #' @noRd
-# Minimally condition the network
-# Updated 11.03.2026
+# Minimally condition the network ----
+# Adds the smallest ridge to the (unit) diagonal of the precision matrix such
+# that the correlation matrix is positive definite and its condition number is
+# at most `target_condition`. The partial correlations of the conditioned
+# network are exactly those of the original divided by the diagonal, so this
+# multiplies every edge weight by `shrinkage = 1 / diagonal` (weights are
+# shrunk uniformly; no draw is rejected for being poorly conditioned)
+# `lambda` is the ridge added to the unit diagonal (`diagonal = 1 + lambda`)
+# Updated 04.12.2026
 condition_network <- function(network, target_condition)
 {
 
@@ -147,47 +155,68 @@ condition_network <- function(network, target_condition)
   Omega <- -network
   diag(Omega) <- 1
 
-  # Compute one plus minimum eigenvalue
-  min_eigen <- 1 + abs(min(matrix_eigenvalues(Omega)))
+  # Smallest diagonal that makes the precision matrix positive definite
+  # (no less than the unit diagonal)
+  lower <- max(1, 1 - min(matrix_eigenvalues(Omega)) + 1e-05)
 
-  # Condition network
-  opt <- uniroot(
-    f = function(lambda){
+  # Difference between the condition number and the target for a diagonal
+  condition_gap <- function(diagonal){
 
-      # Create precision
-      diag(Omega) <- min_eigen + lambda
+    # Create precision
+    diag(Omega) <- diagonal
 
-      # Compute the precision matrix
-      K <- try(solve(Omega), silent = TRUE)
+    # Compute the precision matrix
+    K <- try(solve(Omega), silent = TRUE)
 
-      # Catch bad matrices
-      if(is(K, "try-error")){
-        return(target_condition)
-      }else{
-        return(fast_kappa(cov2cor(K)) - target_condition)
-      }
+    # Catch bad matrices
+    if(is(K, "try-error")){
+      return(1e+10)
+    }else{
+      return(fast_kappa(cov2cor(K)) - target_condition)
+    }
 
-    }, interval = c(1e-05, 0.30) # max ~23% shrinkage (Peeters et al., 2020)
-  )
+  }
+
+  # Check for already at the target
+  if(condition_gap(lower) <= 0){
+    diagonal <- lower
+  }else{
+
+    # Expand the upper bound until the target is reached
+    upper <- lower + 0.30
+    while(condition_gap(upper) > 0 && upper < 1e+06){
+      upper <- lower + 2 * (upper - lower)
+    }
+
+    # Find the smallest diagonal that reaches the target
+    diagonal <- uniroot(condition_gap, interval = c(lower, upper), tol = 1e-10)$root
+
+  }
 
   # Set diagonal on precision
-  diag(Omega) <- min_eigen + opt$root
+  diag(Omega) <- diagonal
 
   # Return results
-  return(list(R = cov2cor(solve(Omega)), lambda = opt$root))
+  return(
+    list(
+      R = cov2cor(solve(Omega)), lambda = diagonal - 1, shrinkage = 1 / diagonal
+    )
+  )
 
 }
 
 #' @noRd
 # Population correlations, conditioning, and validity checks ----
 # Shared by `simulate_sbm` and `simulate_smallworld`: obtains the population
-# correlation matrix of the network; when it is not positive definite, the
-# network is minimally conditioned (ridge). The condition number (with a
-# slack of 1 over `target_condition`) and the maximum correlation are checked
+# correlation matrix of the network; when it is not positive definite or its
+# condition number exceeds `target_condition`, the network is minimally
+# conditioned (ridge; all edge weights are shrunk by the same factor). The
+# condition number (with a slack of 1 over `target_condition`) and the maximum
+# correlation are checked
 # The Weibull parameters describe the distribution of all possible edges
 # (before selection and conditioning), so they are not re-estimated or
 # re-checked against the empirical bounds from the retained edges
-# Updated 03.12.2026
+# Updated 04.12.2026
 condition_and_validate <- function(
     network, params, target_condition, max_correlation, lower_triangle
 )
@@ -196,14 +225,18 @@ condition_and_validate <- function(
   # Get population values
   R <- silent_call(pcor2cor(network))
 
-  # Set lambda
+  # Set lambda and shrinkage (no shrinkage unless conditioned)
   lambda <- NA
+  shrinkage <- 1
 
   # Eigenvalues (positive definiteness and condition number)
   eigenvalues <- swiftelse(anyNA(R), NA, matrix_eigenvalues(R))
 
-  # Check for positive definite
-  if(anyNA(eigenvalues) || any(eigenvalues <= .Machine$double.eps)){
+  # Check for positive definite and condition number
+  if(
+    anyNA(eigenvalues) || any(eigenvalues <= .Machine$double.eps) ||
+    (max(abs(eigenvalues)) / min(abs(eigenvalues))) > target_condition
+  ){
 
     # Try to condition network
     output <- try(condition_network(network, target_condition), silent = TRUE)
@@ -215,6 +248,7 @@ condition_and_validate <- function(
 
     # Store outputs
     lambda <- output$lambda
+    shrinkage <- output$shrinkage
 
     # Update network and correlations
     P <- cor2pcor(output$R)
@@ -249,7 +283,7 @@ condition_and_validate <- function(
   return(
     list(
       R = R, network = network, params = params,
-      lambda = lambda, condition = condition
+      lambda = lambda, shrinkage = shrinkage, condition = condition
     )
   )
 
@@ -303,13 +337,45 @@ simulation_loop <- function(attempt, max_iterations, structure)
 
 #' @noRd
 # Default proportion of negative edges ----
-# Empirical distribution of true negative partial correlations across 194
-# psychometric networks (mean = 0.34, SD = 0.086), clamped to the empirical
-# minimum (0.083) and `maximum`
-# Updated 20.11.2026
+# Empirical distribution of the proportion of negative edges among the
+# SELECTED (nonzero) edges of the EBICglasso and BGGM networks across the 194
+# psychometric networks (pooled over both estimators; mean = 0.19, SD = 0.14,
+# range = 0 to 0.60), clamped to 0 and `maximum`. The proportion among ALL
+# edges of the sample partial correlation matrices (mean = 0.34, SD = 0.087)
+# is not used because it includes the edges that are not selected, which are
+# negative about as often as they are positive. The simulators apply the
+# proportion to the retained (nonzero) edges
+# Updated 03.12.2026
 default_negative_proportion <- function(maximum)
 {
-  return(min(max(0.34 + rnorm_ziggurat(1) * 0.086, 0.083), maximum))
+  return(min(max(0.19 + rnorm_ziggurat(1) * 0.14, 0), maximum))
+}
+
+#' @noRd
+# Default sign balance ----
+# `sign_balance` is the probability that an edge keeps the sign from the node
+# flips (1 = structurally balanced network, 0 = independent signs). It is
+# sampled from the empirical distribution of the excess of balanced triangles
+# over the number expected from independent signs among the selected edges of
+# the EBICglasso (n = 105; mean excess = 0.64) and BGGM (n = 77; mean excess =
+# 0.05) networks (at least 30 triangles and 5% to 50% negative edges), pooled
+# over both estimators. The excess is mapped to `sign_balance` by the simulated
+# relationship `excess = sign_balance^2.4`. The distribution is wide and
+# bimodal because the estimators disagree (and includes sampling error in the
+# empirical networks). Quantiles of `sign_balance` at 0, 0.05, ..., 1 are
+# linearly interpolated
+# Updated 03.12.2026
+default_sign_balance <- function()
+{
+  return(
+    approx(
+      x = seq(0, 1, 0.05),
+      y = c(
+        0, 0, 0, 0, 0.242, 0.366, 0.426, 0.471, 0.534, 0.609, 0.653,
+        0.712, 0.771, 0.811, 0.869, 0.911, 0.934, 0.966, 0.983, 1, 1
+      ), xout = runif_xoshiro(1)
+    )$y
+  )
 }
 
 #' @noRd

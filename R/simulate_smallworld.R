@@ -20,7 +20,7 @@
 #' data. Parameters do not have default values (except
 #' \code{negative_proportion}, \code{snr}, \code{skew}, \code{skew_range},
 #' \code{target_condition}, \code{max_correlation}, \code{max_iterations},
-#' and \code{seed}) and must each be set.
+#' \code{seed}, and \code{sign_balance}) and must each be set.
 #' See Details and Examples to get started.
 #'
 #' @param nodes Numeric (length = 1).
@@ -74,9 +74,10 @@
 #' Must be between 0 and 0.50. The upper bound of 0.50 is a mathematical
 #' constraint of the sign-flipping procedure used to assign negative edges
 #' (see Details). If not provided, a value is sampled from a truncated
-#' normal distribution reflecting the empirical distribution of true
-#' negative partial correlations across 194 psychometric networks:
-#' mean = 0.34, SD = 0.086, bounded to \eqn{[0.083, 0.50]}.
+#' normal distribution reflecting the empirical distribution of the
+#' proportion of negative edges among the edges selected by regularized
+#' (EBICglasso) and Bayesian (BGGM) estimation across 194 psychometric
+#' networks: mean = 0.19, SD = 0.14, bounded to \eqn{[0, 0.50]}.
 #'
 #' @param sample_size Numeric (length = 1).
 #' Number of observations to generate from the population multivariate
@@ -94,18 +95,22 @@
 #' must be between -2 and 2.
 #'
 #' @param target_condition Numeric (length = 1).
-#' Target condition number (using \code{\link{kappa}} with \code{exact =
-#' TRUE}) applied when ridge regularization is needed to recover a positive
-#' definite precision matrix. The smallest ridge penalty \eqn{\lambda} that
-#' brings the condition number to this target is found via root-finding
-#' (\code{\link{uniroot}}), subject to a maximum shrinkage of approximately
-#' 23\% following Peeters et al. (2020). After conditioning, the Weibull
-#' parameters are re-estimated by maximum likelihood from the conditioned edge
-#' weights and re-checked against the empirical bounds (a warning is sent if
-#' they fall outside the bounds). Draws whose population correlation matrix
-#' has a condition number greater than \code{target_condition + 1} are
-#' rejected. Lower values produce better-conditioned matrices. Defaults to
-#' \code{30}. Values up to \code{100} are accepted but not recommended.
+#' Target condition number (computed via \code{\link{kappa}} with \code{exact = TRUE}) of the
+#' population correlation matrix. When the population correlation matrix is not
+#' positive definite or its condition number exceeds this target, the network is
+#' conditioned: the smallest ridge penalty \eqn{\lambda} added to the (unit)
+#' diagonal of the precision matrix that makes the matrix positive definite and
+#' brings the condition number to the target is found via root-finding
+#' (\code{\link{uniroot}}; the approach follows Peeters et al., 2020).
+#' Conditioning multiplies all edge weights by the same factor,
+#' \eqn{1 / (1 + \lambda)}, returned as \code{convergence$shrinkage}, and draws
+#' are not rejected for their condition number. The Weibull parameters returned
+#' are those the edge weights were generated from, before conditioning. Lower
+#' values give better-conditioned (more stable) matrices with more shrinkage of
+#' the edge weights. The default of \code{20} lies between the median condition
+#' numbers of the EBICglasso and BGGM networks (13 to 16) and of the sample
+#' correlation matrices (23) of the empirical networks. Values up to \code{100}
+#' are accepted but not recommended. Defaults to \code{20}.
 #'
 #' @param max_correlation Numeric (length = 1).
 #' Maximum allowed absolute pairwise correlation in the population
@@ -125,6 +130,24 @@
 #' Seed for reproducible results. The same \code{seed} gives the same results
 #' (and does not change the random number stream of the R session).
 #' Defaults to \code{NULL} (random seed)
+#'
+#' @param sign_balance Numeric (length = 1).
+#' Probability that an edge keeps the sign implied by the node flips (see
+#' Details), between 0 and 1. A value of \code{1} gives a structurally balanced
+#' network, in which every triangle has an even number of negative edges (the
+#' product of the signs of every triangle is positive), because all negative
+#' edges arise from flipping nodes. A value of \code{0} draws the sign of each
+#' edge independently (negative with probability
+#' \code{negative_proportion}), so triangles are balanced only as often as
+#' expected by chance. Values in between redraw the signs of a proportion
+#' \code{1 - sign_balance} of the edges independently. Structurally balanced
+#' networks are the hardest case for a positive definite precision matrix, so
+#' lower values need ridge conditioning less often and shrink the edge weights
+#' less. If not provided, a value is sampled from the empirical distribution of
+#' the excess of balanced triangles over chance in the EBICglasso and BGGM
+#' networks estimated for 194 psychometric datasets (EBICglasso networks are
+#' mostly balanced; BGGM networks resemble independent signs), which is wide
+#' (mean = 0.59, range = 0 to 1)
 #'
 #' @details
 #' \strong{Lattice generation and pruning}
@@ -191,6 +214,16 @@
 #' bounded at 0.50. The number of flipped nodes is rounded, so very small
 #' proportions can result in no negative edges.
 #'
+#' Flipping nodes alone gives a structurally balanced signed network, which
+#' has the same eigenvalues as the corresponding all-positive network and so
+#' is the hardest case for a positive definite precision matrix. Empirical
+#' networks are balanced to varying degrees (see \code{sign_balance}), so
+#' each edge keeps the sign from the flips with probability
+#' \code{sign_balance} and otherwise has its sign redrawn independently
+#' (negative with probability \code{negative_proportion}). The proportion of
+#' negative edges is therefore approximately \code{negative_proportion} for
+#' any \code{sign_balance}.
+#'
 #' @return Returns a list of class \code{"pn_simulate"} with the same structure
 #' as \code{simulate_factors} in \{latentFactoR\} containing (see
 #' \code{\link{add_population_error}} to add population error):
@@ -218,10 +251,14 @@
 #'   \item \code{rewire} --- Edge rewiring probability (as supplied)
 #'   \item \code{negative_proportion} --- Proportion of negative edges,
 #'   either as supplied or as sampled from the empirical distribution
+#'   \item \code{sign_balance} --- Probability that an edge keeps the sign
+#'   from the node flips, either as supplied or as sampled from the empirical
+#'   distribution
 #'   \item \code{weibull} --- Named numeric vector of length 2 giving the
 #'   Weibull \code{shape} and \code{scale} parameters of the absolute edge
-#'   weight distribution actually used. If ridge conditioning was applied,
-#'   these are re-estimated from the conditioned network via MLE.
+#'   weight distribution of all possible edges that the edge weights were
+#'   drawn from (before the selection of edges for the network and before any
+#'   ridge conditioning, which rescales the weights by \code{convergence$shrinkage}).
 #'   \item \code{omega} --- Smallworldness omega statistic of the generated
 #'   network (Telesford et al., 2011). Values near zero indicate small-world
 #'   structure; negative values indicate lattice-like structure; positive
@@ -255,11 +292,14 @@
 #'     a valid network
 #'     \item \code{rejections} --- Character vector recording the rejection
 #'     reason for each failed attempt. Common reasons include disconnected
-#'     graph structure, condition number exceeding \code{target_condition},
-#'     and maximum correlation exceeding \code{max_correlation}
-#'     \item \code{lambda} --- Ridge regularization parameter \eqn{\lambda}
-#'     added to the diagonal of the precision matrix to ensure positive
-#'     definiteness; \code{NA} if no conditioning was required
+#'     graph structure and maximum correlation exceeding
+#'     \code{max_correlation}
+#'     \item \code{lambda} --- Ridge penalty \eqn{\lambda} added to the unit diagonal of the
+#'     precision matrix to ensure positive definiteness and the target condition
+#'     number (edge weights are multiplied by \eqn{1 / (1 + \lambda)}); \code{NA} if
+#'     no conditioning was required
+#'     \item \code{shrinkage} --- Factor that all edge weights were multiplied by
+#'     through ridge conditioning (1 if no conditioning was required)
 #'     \item \code{condition} --- Condition number of the final population
 #'     correlation matrix \code{population_correlation}
 #'   }
@@ -330,7 +370,7 @@
 #' \emph{Nature Human Behaviour}.
 #' \doi{10.1038/s41562-025-02314-2}
 #'
-#' \strong{Maximum ridge shrinkage bound} \cr
+#' \strong{Ridge regularization to a condition number} \cr
 #' Peeters, C. F., van de Wiel, M. A., & van Wieringen, W. N. (2020).
 #' The spectral condition number plot for regularization parameter evaluation.
 #' \emph{Computational Statistics}, \emph{35}(2), 629--646.
@@ -338,12 +378,12 @@
 #' @export
 #'
 # Simulate Small-world GGM data ----
-# Updated 27.11.2026
+# Updated 04.12.2026
 simulate_smallworld <- function(
     nodes, density, rewire, snr = 1, negative_proportion,
     sample_size, skew = 0, skew_range = NULL,
-    target_condition = 30, max_correlation = 0.80,
-    max_iterations = 100, seed = NULL
+    target_condition = 20, max_correlation = 0.80,
+    max_iterations = 100, seed = NULL, sign_balance
 )
 {
 
@@ -352,15 +392,21 @@ simulate_smallworld <- function(
   on.exit(seed_end(seed_token), add = TRUE)
 
   # Check for missing negative proportion
-  # (empirical values, bounded to [0.083, 0.50]; needs to be capped at 0.50
+  # (empirical values, bounded to [0, 0.50]; needs to be capped at 0.50
   # due to flipping variables)
   if(missing(negative_proportion)){
     negative_proportion <- default_negative_proportion(0.50)
   }
 
+  # Check for missing sign balance
+  # (empirical values from the EBICglasso and BGGM networks)
+  if(missing(sign_balance)){
+    sign_balance <- default_sign_balance()
+  }
+
   # Check for input errors
   simulate_smallworld_errors(
-    nodes, density, rewire, snr, negative_proportion, sample_size,
+    nodes, density, rewire, snr, negative_proportion, sign_balance, sample_size,
     skew, skew_range, target_condition, max_correlation, max_iterations
   )
 
@@ -392,7 +438,7 @@ simulate_smallworld <- function(
       c(
         smallworld_weights(
           A, pruned_lattice, nodes, neighbors,
-          snr, negative_proportion, target_condition,
+          snr, negative_proportion, sign_balance, target_condition,
           max_correlation, lower_triangle
         ),
         list(pruned_lattice = pruned_lattice)
@@ -426,6 +472,7 @@ simulate_smallworld <- function(
       neighbors = neighbors,
       rewire = rewire,
       negative_proportion = negative_proportion,
+      sign_balance = sign_balance,
       weibull = output$params,
       omega = smallworldness(
         network = output$network, lattice = pruned_lattice, method = "omega"
@@ -441,6 +488,7 @@ simulate_smallworld <- function(
         iterations = iter,
         rejections = rejections,
         lambda = output$lambda,
+        shrinkage = output$shrinkage,
         condition = output$condition
       )
     )
@@ -456,16 +504,16 @@ simulate_smallworld <- function(
 
 # Bug checking ----
 # nodes = 20; density = 0.50; rewire = 0.10
-# negative_proportion = 0.35; sample_size = 1000
+# negative_proportion = 0.35; sign_balance = 0.50; sample_size = 1000
 # skew = 0; skew_range = NULL; snr = 1
-# target_condition = 30;
+# target_condition = 20;
 # max_correlation = 0.80; max_iterations = 100
 
 #' @noRd
 # Errors ----
-# Updated 16.03.2026
+# Updated 04.12.2026
 simulate_smallworld_errors <- function(
-    nodes, density, rewire, snr, negative_proportion, sample_size,
+    nodes, density, rewire, snr, negative_proportion, sign_balance, sample_size,
     skew, skew_range, target_condition, max_correlation, max_iterations
 )
 {
@@ -511,6 +559,11 @@ simulate_smallworld_errors <- function(
   typeof_error(rewire, "numeric", "simulate_smallworld")
   length_error(rewire, 1, "simulate_smallworld")
   range_error(rewire, c(0, 1), "simulate_smallworld")
+
+  # Errors for 'sign_balance'
+  typeof_error(sign_balance, "numeric", "simulate_smallworld")
+  length_error(sign_balance, 1, "simulate_smallworld")
+  range_error(sign_balance, c(0, 1), "simulate_smallworld")
 
   # Shared errors
   check_simulation_inputs(
@@ -727,10 +780,10 @@ smallworld_generate <- function(lattice, rewire, lower_triangle)
 
 #' @noRd
 # Smallworld weight generation ----
-# Updated 18.11.2026
+# Updated 04.12.2026
 smallworld_weights <- function(
     A, lattice, nodes, neighbors,
-    snr, negative_proportion, target_condition,
+    snr, negative_proportion, sign_balance, target_condition,
     max_correlation, lower_triangle
 )
 {
@@ -764,7 +817,7 @@ smallworld_weights <- function(
   network <- network + t(network) # make symmetric
 
   # Get signs
-  network <- determine_signs(network, nodes, negative_proportion)
+  network <- determine_signs(network, nodes, negative_proportion, sign_balance)
 
   # Add names
   dimnames(network) <- list(node_names(nodes), node_names(nodes))
@@ -780,8 +833,15 @@ smallworld_weights <- function(
 
 #' @noRd
 # Determine balance of signs ----
-# Updated 11.03.2026
-determine_signs <- function(network, nodes, negative_proportion)
+# Flipping nodes gives a structurally balanced signed network (every cycle has
+# an even number of negative edges), which has the same spectrum as an
+# all-positive network and so is the hardest case for positive definiteness.
+# Each edge keeps the sign from the node flips with probability `sign_balance`;
+# otherwise its sign is drawn independently (negative with probability
+# `negative_proportion`). `sign_balance = 1` is the fully balanced network and
+# `sign_balance = 0` is independent signs
+# Updated 03.12.2026
+determine_signs <- function(network, nodes, negative_proportion, sign_balance = 1)
 {
 
   # Check for zero negative weights
@@ -796,17 +856,38 @@ determine_signs <- function(network, nodes, negative_proportion)
   # Number of flipped nodes (at most half of the nodes)
   flip_number <- min(flip_number, floor(nodes / 2))
 
-  # Check for no flips
-  if(flip_number == 0){
-    return(network)
+  # Flip nodes
+  if(flip_number > 0){
+
+    # Determine node indices
+    index <- shuffle(seq_len(nodes), flip_number)
+
+    # Flip nodes
+    network[index,] <- -network[index,]
+    network[,index] <- -network[,index]
+
   }
 
-  # Determine node indices
-  index <- shuffle(seq_len(nodes), flip_number)
+  # Redraw the signs of a proportion of edges independently
+  if(sign_balance < 1){
 
-  # Flip nodes
-  network[index,] <- -network[index,]
-  network[,index] <- -network[,index]
+    # Obtain the edges (lower triangle) and the edges to redraw
+    edges <- which(lower.tri(network) & network != 0)
+    redraw <- edges[runif_xoshiro(length(edges)) < (1 - sign_balance)]
+
+    # Check for edges to redraw
+    if(length(redraw) > 0){
+
+      # Redraw signs
+      network[redraw] <- abs(network[redraw]) *
+        swiftelse(runif_xoshiro(length(redraw)) < negative_proportion, -1, 1)
+
+      # Make symmetric
+      network[upper.tri(network)] <- t(network)[upper.tri(network)]
+
+    }
+
+  }
 
   # Return the network
   return(network)

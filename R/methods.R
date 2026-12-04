@@ -268,7 +268,7 @@ pn_simulate_describe <- function(x, detailed = FALSE)
 
 #' @noRd
 # Description of the simulated network data
-# Updated 27.11.2026
+# Updated 04.12.2026
 pn_simulate_base_describe <- function(x, detailed = FALSE)
 {
 
@@ -307,9 +307,8 @@ pn_simulate_base_describe <- function(x, detailed = FALSE)
   cat(sprintf("%-24s%.3f\n", "Density:", length(edges) / possible_edges))
   cat(
     sprintf(
-      "%-24s%.3f (requested %.3f%s)\n", "Negative edges:", mean(edges < 0),
-      parameters$negative_proportion,
-      swiftelse(isTRUE(sbm), " of between-community edges", "")
+      "%-24s%.3f (requested %.3f)\n", "Negative edges:", mean(edges < 0),
+      parameters$negative_proportion
     )
   )
   cat(sprintf("%-24s%s\n", "Edge weights:", pn_simulate_format_range(abs(edges))))
@@ -332,6 +331,7 @@ pn_simulate_base_describe <- function(x, detailed = FALSE)
     cat(sprintf("%-24s%.3f\n", "Condition number:", parameters$convergence$condition))
     if(!is.na(parameters$convergence$lambda)){
       cat(sprintf("%-24s%.5f\n", "Ridge (lambda):", parameters$convergence$lambda))
+      cat(sprintf("%-24s%.3f\n", "Weight shrinkage:", parameters$convergence$shrinkage))
     }
     cat(sprintf("%-24s%d\n", "Attempts:", as.integer(parameters$convergence$iterations)))
   }
