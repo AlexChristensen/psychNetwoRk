@@ -76,8 +76,8 @@ weibull_xoshiro <- function(n, shape, scale)
 
 #' @noRd
 # Generate edge values
-# Updated 20.11.2026
-generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
+# Updated 06.12.2026
+generate_edges <- function(nonzero, p, snr, blocks, max_attempts = 1000)
 {
 
   # Calculate possible edges
@@ -87,6 +87,9 @@ generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
   # (warning is sent once by `check_simulation_inputs`)
   feasible <- feasible_weibull(p, snr, warn = FALSE)
 
+  # Set blocks flag
+  blocks_flag <- blocks == 1
+
   # Generate until no edges are greater than the maximum weight
   for(attempt in seq_len(max_attempts)){
 
@@ -94,7 +97,17 @@ generate_edges <- function(nonzero, p, snr, max_attempts = 1000)
     params <- feasible[shuffle(seq_len(nrow(feasible)), 1),]
 
     # Generate edge weights
-    weights <- weibull_xoshiro(possible_edges, shape = params[["shape"]], scale = params[["scale"]])
+    if(blocks_flag){ # Unidimensional: log-normal fit to latent factor model partial correlations
+      # Log-normal parameters (5th and 95th quantiles of fits to unidimensional
+      # networks) are drawn once per network, like the Weibull parameters
+      meanlog <- runif_xoshiro(1, min = -2.679, max = -1.414)
+      sdlog <- runif_xoshiro(1, min = 0.106, max = 0.277)
+      weights <- exp(meanlog + rnorm_ziggurat(possible_edges) * sdlog)
+    }else{ # Multidimensional or small-world
+      weights <- weibull_xoshiro(
+        possible_edges, shape = params[["shape"]], scale = params[["scale"]]
+      )
+    }
 
     # Check for weights greater than the maximum weight
     # (no weights greater than max weight = 0.8452469)

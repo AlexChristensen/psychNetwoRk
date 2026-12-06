@@ -1,5 +1,16 @@
 Version 0.1.0
 
+o CHANGE: `simulate_sbm()` with `blocks = 1` now draws edge weights from a
+  log-normal distribution based on unidimensional latent factor models instead
+  of the Weibull model: each possible edge is exp(meanlog + N(0, 1) * sdlog),
+  with meanlog ~ U(-2.679, -1.414) and sdlog ~ U(0.106, 0.277) drawn once per
+  network (ranges are the 5th to 95th quantiles of the fitted log-normal
+  parameters), so weights are always positive. `snr` does not change these weights, and the
+  returned `weibull` element holds only the sampled (unused) Weibull
+  parameters. Edge selection, the maximum weight check, and ridge conditioning
+  are unchanged. `simulate_smallworld()` and `blocks > 1` still use the Weibull
+  model
+
 o CHANGE: `simulate_sbm()` and `simulate_smallworld()` no longer reject draws
   for their condition number. Ridge conditioning now applies whenever the
   population correlation matrix is not positive definite or its condition

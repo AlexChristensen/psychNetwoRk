@@ -780,7 +780,7 @@ smallworld_generate <- function(lattice, rewire, lower_triangle)
 
 #' @noRd
 # Smallworld weight generation ----
-# Updated 04.12.2026
+# Updated 06.12.2026
 smallworld_weights <- function(
     A, lattice, nodes, neighbors,
     snr, negative_proportion, sign_balance, target_condition,
@@ -808,7 +808,7 @@ smallworld_weights <- function(
   network <- matrix(0, nrow = nodes, ncol = nodes)
 
   # Generate edges (returned edges are sorted)
-  edges <- generate_edges(nonzero = sum(nonzero), p = nodes, snr = snr)
+  edges <- generate_edges(nonzero = sum(nonzero), p = nodes, blocks = Inf, snr = snr)
 
   # Set weights order (ties broken at random)
   # Follows: Muldoon, Bridgeford, & Bassett's (2016) implementation

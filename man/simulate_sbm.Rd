@@ -31,7 +31,21 @@ of the empirical networks used to fit the Weibull parameter model; values
 outside this range are accepted but extrapolate the model and give a warning.}
 
 \item{blocks}{Numeric (length = 1).
-Number of community blocks.}
+Number of community blocks. With more than one block, absolute edge weights
+follow the Weibull distribution described in \code{snr}. With
+\code{blocks = 1} (a unidimensional network), edge weights are instead
+generated to resemble the partial correlations of a unidimensional latent
+factor model. Absolute weights of all possible edges are drawn from a
+log-normal distribution,
+\eqn{\exp(\mu + \sigma Z)} with \eqn{Z \sim N(0, 1)}, where \eqn{\mu}
+(\code{meanlog}) is drawn from \eqn{U(-2.679, -1.414)} and \eqn{\sigma}
+(\code{sdlog}) from \eqn{U(0.106, 0.277)} once per network (the ranges
+span the 5th to 95th quantiles of log-normal parameters fit to
+unidimensional latent factor model networks). Weights are therefore always
+positive. These weights do not depend on \code{snr} or
+\code{nodes} (beyond the number of possible edges); the Weibull model is
+not used. Edge selection (see \code{snr}), the maximum weight check, and
+ridge conditioning are applied in the same way as with multiple blocks.}
 
 \item{density_matrix}{Matrix (dim = \code{blocks x blocks}).
 A symmetric numeric matrix specifying edge probabilities within and between
@@ -52,7 +66,11 @@ the same SNR can arise from different combinations of mean and standard
 deviation (e.g., mean = 0.05, SD = 0.05 and mean = 0.15, SD = 0.15 both
 give SNR = 1), so SNR alone does not determine the absolute magnitude of
 edge weights, which is additionally governed by \code{nodes}
-via \code{\link{weibull_parameters}}. Empirically
+via \code{\link{weibull_parameters}}. \strong{Only used when
+\code{blocks > 1}}: with \code{blocks = 1}, edge weights do not come from
+the Weibull distribution and \code{snr} does not change them (see
+\code{blocks}), although the inputs are still checked against the empirical
+bounds below. Empirically
 observed SNR values ranged from 0.648 to 1.712; values outside this range
 are accepted but will trigger a warning, as will a combination of
 \code{nodes} and \code{snr} whose predicted edge weight distribution cannot
@@ -195,6 +213,10 @@ A list containing the parameters used to generate the data:
   weight distribution of all possible edges that the edge weights were
   drawn from (before the selection of edges for the network and before any
   ridge conditioning, which rescales the weights by \code{convergence$shrinkage}).
+  With \code{blocks = 1}, the edge weights were not drawn from this
+  distribution (see \code{blocks}), so these values are only the Weibull
+  parameters that were sampled for \code{nodes} and \code{snr} and are not
+  a description of the simulated weights.
   \item \code{omega} --- Smallworldness omega statistic of the generated
   network (Telesford et al., 2011). Values near zero indicate small-world
   structure; negative values indicate lattice-like structure; positive
@@ -241,8 +263,11 @@ edge density controlled separately within and between communities via a
 a Weibull distribution whose parameters are predicted from the network size
 and signal-to-noise ratio using a Seemingly Unrelated
 Regression (SUR) model fitted to 194 empirical psychometric networks
-(Huth et al., 2025). The resulting population partial correlation matrix is
-used to generate multivariate normal (or skewed) data.
+(Huth et al., 2025). With a single block (\code{blocks = 1}), edge weights
+are instead drawn from a log-normal distribution based on unidimensional
+latent factor models and \code{snr} has no effect on them (see \code{blocks}). The
+resulting population partial correlation matrix is used to generate
+multivariate normal (or skewed) data.
 
 A \code{diffusion} parameter controls the minimum proportion of the
 strongest edges that are reserved for within-community positions. Because
