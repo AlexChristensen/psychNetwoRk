@@ -1,5 +1,34 @@
 Version 0.1.0
 
+o NEW: `estimate_sbm()` uses the signs of the edges (`signed = TRUE`), as in
+  `simulate_sbm()`, where edges within blocks are always positive and only
+  edges between blocks can be negative. The probability that an edge is
+  negative is estimated within and between blocks (returned as `negative`), so
+  negative edges within blocks are allowed but count against a partition, and
+  with `assortative = TRUE` they are not more likely within than between
+  blocks. Signs are not used when no edge or every edge is negative.
+  `signed = FALSE` uses the absolute weights only (the previous behavior). In
+  800 simulated networks (2 to 5 blocks), the mean ARI rose from 0.975 to 0.988
+  on population networks and from 0.898 to 0.919 on EBICglasso networks
+
+o NEW: `min_block_size` in `estimate_sbm()` sets the smallest number of nodes
+  in a block. The default of 3 matches `simulate_sbm()` (previously blocks
+  could have a single node), so `blocks * 3` can no longer exceed the number of
+  nodes unless `min_block_size` is lowered (`min_block_size = 1` gives the
+  previous behavior). A node held back only by the minimum swaps blocks with
+  the best node of its target block, so that the search can still move when
+  every block has the minimum size. With both new defaults, the mean ARI was
+  0.989 (population) and 0.927 (EBICglasso), against 0.975 and 0.898 before,
+  with the largest gains for blocks of 3 to 4 nodes and for unequal densities.
+  `signed = FALSE, min_block_size = 1` reproduces earlier results exactly
+
+o CHANGE: The documentation of `estimate_sbm()` describes how it relates to
+  the data generating process of `simulate_sbm()`, including the parts that
+  are not modeled. The `tau` prior on the edge probabilities and the
+  `assortative = TRUE` default are not part of that process: `tau` trades
+  some bias in unequal edge probabilities for stability with small blocks, and
+  `simulate_sbm()` accepts density matrices that are not assortative
+
 o CHANGE: `simulate_sbm()` with `blocks = 1` now draws edge weights from a
   log-normal distribution based on unidimensional latent factor models instead
   of the Weibull model: each possible edge is exp(meanlog + N(0, 1) * sdlog),

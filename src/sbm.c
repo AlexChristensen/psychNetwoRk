@@ -9,24 +9,31 @@
  *
  *   block labels     z[i] ~ Categorical(1 / K, ..., 1 / K)
  *   edge existence   E[i, j] ~ Bernoulli(P[z[i], z[j]])
- *   edge weight      W[i, j] given E[i, j] = 1 ~ Normal(mean_s, variance_s)
+ *   edge weight      |W[i, j]| given E[i, j] = 1 ~ Normal(mean_s, variance_s)
+ *   edge sign        W[i, j] < 0 given E[i, j] = 1 ~ Bernoulli(Q_s)
  *
  * where P is a symmetric K x K matrix and s = "in" when z[i] == z[j] and "out"
- * otherwise.
+ * otherwise. Every block has at least `min_size` nodes. This mirrors
+ * `simulate_sbm`, where blocks have at least three nodes, the edges follow a
+ * density matrix, the strongest weights lie within blocks, and only edges
+ * between blocks are negative. The signs are used only when some, but not
+ * all, edges are negative.
  *
  * The objective is the complete-data log-likelihood plus the log of a weak
  * prior (a penalized likelihood), maximized over both the labels and the
  * parameters. The prior gives each estimate the weight of `SBM_PRIOR`
- * observations: dyads with the overall edge probability to every cell of P, and
- * edge weights spread evenly over all edges to both normal fits. Estimates
+ * observations: dyads with the overall edge probability to every cell of P,
+ * edge weights spread evenly over all edges to both normal fits, and edges with
+ * the overall proportion of negative edges to both sign probabilities. Estimates
  * therefore stay defined, and vary continuously, when a cell or class has
  * little or no data. A normal prior with precision `tau` further pulls every
  * cell of P toward the density of its class (cells within blocks, or cells
  * between blocks), which stabilizes the small cells of small blocks.
  *
  * An assortative fit further requires that every block is at least as dense as
- * its connections with any other block (P[r, r] >= P[r, s]), and that the mean
- * weight within blocks is at least the mean weight between blocks.
+ * its connections with any other block (P[r, r] >= P[r, s]), that the mean
+ * weight within blocks is at least the mean weight between blocks, and that
+ * negative edges are not more likely within blocks than between them.
  *
  * The weights are standardized once (divided by the largest, then centered and
  * scaled to unit variance over all edges), so that a normal fit only needs the
@@ -81,11 +88,14 @@ typedef struct {
     int n;                /* number of nodes */
     int K;                /* number of blocks */
     int assortative;      /* constrain to assortative parameters */
+    int min_size;         /* smallest number of nodes in a block */
     int *edge;            /* n x n edge indicators */
     int total_edges;      /* number of edges */
     int use_weights;      /* 0 without edges or when all weights are equal */
     double density;       /* overall edge probability (prior mean) */
     double tau;           /* precision of the normal prior on the edge probabilities (0: none) */
+    int use_signs;        /* 0 unless some, but not all, edges are negative */
+    double negative_density; /* overall proportion of negative edges (prior mean) */
 
     /* Edges, in column-major order of their node pairs (i > j) */
     int *edge_i;          /* larger node of each edge */
@@ -97,6 +107,9 @@ typedef struct {
     int *adjacent_start;  /* n + 1 */
     int *adjacent_node;   /* 2 x edges */
     int *adjacent_edge;   /* 2 x edges */
+
+    /* Signs */
+    int *negative;        /* whether each edge is negative */
 
     /* Weights */
     double *standardized; /* standardized weights of all edges */
@@ -112,6 +125,7 @@ typedef struct {
     double *logit;        /* K x K log odds of an edge */
     double mean[2];       /* mean of the standardized weights (within, between) */
     double variance[2];   /* variance of the standardized weights (within, between) */
+    double negative_probability[2]; /* probability that an edge is negative (within, between) */
     double *difference;   /* within minus between weight log density of each edge */
     double loglik;        /* complete-data log-likelihood */
     double objective;     /* log-likelihood plus log prior */
@@ -120,13 +134,14 @@ typedef struct {
     /* Workspace */
     int *counts;          /* K block sizes */
     int *order;           /* n node order */
-    double *score;        /* K block scores */
+    double *score;        /* K block scores, then K workspace of the swaps */
     double *node_edges;   /* K edges from one node to each block */
     double *dyads;        /* K x K dyad counts (upper triangle) */
     double *edges;        /* K x K edge counts (upper triangle) */
     int class_n[2];       /* edges within and between blocks */
     double class_sum[2];  /* sum of their standardized weights */
     double class_square[2]; /* sum of their squares */
+    int class_negative[2];  /* their negative edges */
 
     /* Workspace of the constrained edge probabilities */
     int *cell_list;       /* cells (r <= s) being pooled */
@@ -208,6 +223,35 @@ static void sbm_normal(sbm_model *model){
             );
         }
 
+    }
+
+}
+
+/* =========================================================================
+ * sbm_signs
+ *
+ * Probability that an edge is negative within and between blocks, from the
+ * negative edges and edges of each class plus one pseudo-edge that is negative
+ * with the overall proportion of negative edges. If negative edges are more
+ * common within blocks and the fit must be assortative, the constrained maximum
+ * is the pooled proportion (the prior terms are binomial as well).
+ * ========================================================================= */
+static void sbm_signs(sbm_model *model){
+
+    double prior_negative = SBM_PRIOR * model->negative_density;
+    for(int s = 0; s < 2; s++){
+        model->negative_probability[s] = (model->class_negative[s] + prior_negative) /
+                                         (model->class_n[s] + SBM_PRIOR);
+    }
+
+    if(
+        model->assortative &&
+        model->negative_probability[0] > model->negative_probability[1]
+    ){
+        double pooled = (
+            model->class_negative[0] + model->class_negative[1] + 2.0 * prior_negative
+        ) / (model->class_n[0] + model->class_n[1] + 2.0 * SBM_PRIOR);
+        model->negative_probability[0] = model->negative_probability[1] = pooled;
     }
 
 }
@@ -455,12 +499,14 @@ static void sbm_order_probabilities(sbm_model *model){
  *     toward the density of its class (`tau`), projected onto the assortative
  *     constraint if requested;
  *   - the normal mean and variance of the weights within and between blocks
- *     (`sbm_normal`).
+ *     (`sbm_normal`);
+ *   - the probability that an edge is negative within and between blocks
+ *     (`sbm_signs`).
  *
  * It sets the log-likelihood of `z` (`loglik`, without the prior), the
  * penalized log-likelihood (`objective`, the value that is maximized), the
- * block sizes, and the within minus between weight log density of every edge
- * (`difference`, used by the sweeps).
+ * block sizes, and the within minus between log density of the weight and
+ * sign of every edge (`difference`, used by the sweeps).
  * ========================================================================= */
 static void sbm_mstep(sbm_model *model, const int *z){
 
@@ -492,6 +538,7 @@ static void sbm_mstep(sbm_model *model, const int *z){
         model->class_n[s] = 0;
         model->class_sum[s] = 0.0;
         model->class_square[s] = 0.0;
+        model->class_negative[s] = 0;
     }
     for(int e = 0; e < model->total_edges; e++){
         int a = z[model->edge_i[e]], b = z[model->edge_j[e]];
@@ -503,6 +550,7 @@ static void sbm_mstep(sbm_model *model, const int *z){
         model->class_n[s]++;
         model->class_sum[s] += value;
         model->class_square[s] += value * value;
+        model->class_negative[s] += model->negative[e];
     }
 
     /* Edge probabilities */
@@ -603,17 +651,61 @@ static void sbm_mstep(sbm_model *model, const int *z){
 
     }
 
-    /* Within minus between weight log density of every edge (stays 0 when the
-     * weights are not used) */
-    if(model->use_weights){
-        double half_log = 0.5 * log(model->variance[1] / model->variance[0]);
-        double within_scale = 2.0 * model->variance[0];
-        double between_scale = 2.0 * model->variance[1];
+    /* Probabilities of negative edges */
+    double sign_negative = 0.0, sign_positive = 0.0;
+    if(model->use_signs){
+
+        sbm_signs(model);
+
+        /* Their part of the objective: the own edges, and one pseudo-edge per
+         * class that is negative with the overall proportion */
+        for(int s = 0; s < 2; s++){
+            double log_q = log(model->negative_probability[s]);
+            double log_r = log1p(-model->negative_probability[s]);
+            loglik += model->class_negative[s] * log_q +
+                      (model->class_n[s] - model->class_negative[s]) * log_r;
+            penalty += SBM_PRIOR * (
+                model->negative_density * log_q +
+                (1.0 - model->negative_density) * log_r
+            );
+        }
+
+        /* Within minus between log probability of a negative and of a
+         * positive edge */
+        sign_negative = log(model->negative_probability[0]) -
+                        log(model->negative_probability[1]);
+        sign_positive = log1p(-model->negative_probability[0]) -
+                        log1p(-model->negative_probability[1]);
+
+    }else{
+
+        for(int s = 0; s < 2; s++){
+            model->negative_probability[s] = NA_REAL;
+        }
+
+    }
+
+    /* Within minus between log density of the weight and sign of every edge
+     * (stays 0 when neither the weights nor the signs are used) */
+    if(model->use_weights || model->use_signs){
+        double half_log = 0.0, within_scale = 1.0, between_scale = 1.0;
+        if(model->use_weights){
+            half_log = 0.5 * log(model->variance[1] / model->variance[0]);
+            within_scale = 2.0 * model->variance[0];
+            between_scale = 2.0 * model->variance[1];
+        }
         for(int e = 0; e < model->total_edges; e++){
-            double within = model->standardized[e] - model->mean[0];
-            double between = model->standardized[e] - model->mean[1];
-            model->difference[e] = half_log - within * within / within_scale +
-                                   between * between / between_scale;
+            double value = 0.0;
+            if(model->use_weights){
+                double within = model->standardized[e] - model->mean[0];
+                double between = model->standardized[e] - model->mean[1];
+                value = half_log - within * within / within_scale +
+                        between * between / between_scale;
+            }
+            if(model->use_signs){
+                value += model->negative[e] ? sign_negative : sign_positive;
+            }
+            model->difference[e] = value;
         }
     }
 
@@ -623,6 +715,62 @@ static void sbm_mstep(sbm_model *model, const int *z){
 
     model->loglik = loglik;
     model->objective = loglik + penalty;
+
+}
+
+/* Score of block `to` minus that of block `from` for node j (as in
+ * `sbm_sweep`, with all other labels held fixed). Uses `node_edges` and
+ * `block_difference` (length K) as workspace */
+static double sbm_move_gain(
+    sbm_model *model, const int *z, int j, int from, int to,
+    double *block_difference
+){
+
+    int K = model->K, current = z[j];
+
+    for(int r = 0; r < K; r++){
+        model->node_edges[r] = 0.0;
+        block_difference[r] = 0.0;
+    }
+    for(int k = model->adjacent_start[j]; k < model->adjacent_start[j + 1]; k++){
+        int block = z[model->adjacent_node[k]];
+        model->node_edges[block] += 1.0;
+        block_difference[block] += model->difference[model->adjacent_edge[k]];
+    }
+
+    double gain = block_difference[to] - block_difference[from];
+    for(int s = 0; s < K; s++){
+        double others = model->counts[s] - (s == current);
+        double present = model->node_edges[s];
+        gain += others * (model->log_absent[to + s * K] - model->log_absent[from + s * K]) +
+                present * (model->logit[to + s * K] - model->logit[from + s * K]);
+    }
+
+    return gain;
+
+}
+
+/* Log-likelihood of the dyad of nodes i and j (up to a constant) when they are
+ * in blocks r and s */
+static double sbm_dyad_term(sbm_model *model, int i, int j, int r, int s){
+
+    int K = model->K, cell = r + s * K;
+
+    if(!model->edge[i + (size_t) j * model->n]){
+        return model->log_absent[cell];
+    }
+
+    double term = model->log_absent[cell] + model->logit[cell];
+    if(r == s){
+        for(int k = model->adjacent_start[i]; k < model->adjacent_start[i + 1]; k++){
+            if(model->adjacent_node[k] == j){
+                term += model->difference[model->adjacent_edge[k]];
+                break;
+            }
+        }
+    }
+
+    return term;
 
 }
 
@@ -638,12 +786,17 @@ static void sbm_mstep(sbm_model *model, const int *z){
  *     + sum over the neighbors j of i with z[j] == r of difference[edge (i, j)]
  *
  * which differs from the log-likelihood of placing i in r by a constant. A
- * node never leaves a block that would become empty. Labels are updated
- * immediately. Returns 1 if any node moved.
+ * node never leaves a block that would fall below `min_size` nodes. With
+ * `min_size` > 1, a node held back only by that minimum instead swaps with the
+ * node of its best block that gives the largest increase of the
+ * log-likelihood, if any (otherwise, when every block has the minimum size, no
+ * node could ever move). Labels are updated immediately. Returns 1 if any node
+ * moved.
  * ========================================================================= */
 static int sbm_sweep(sbm_model *model, int *z, const int *order){
 
     int n = model->n, K = model->K, changed = 0;
+    double *block_difference = model->score + K;
 
     for(int t = 0; t < n; t++){
 
@@ -681,15 +834,47 @@ static int sbm_sweep(sbm_model *model, int *z, const int *order){
             }
         }
 
-        /* Move if clearly better and the current block is not left empty */
+        /* Move if clearly better and the current block keeps its minimum size */
         if(
             model->score[best] > model->score[current] + SBM_MARGIN &&
-            model->counts[current] > 1
+            model->counts[current] > model->min_size
         ){
             model->counts[current]--;
             model->counts[best]++;
             z[i] = best;
             changed = 1;
+        }else if(
+            model->min_size > 1 &&
+            model->score[best] > model->score[current] + SBM_MARGIN
+        ){
+
+            /* Swap with a node of the best block: the gain of each move, minus
+             * their dyad counted at the labels before the swap, plus their
+             * dyad after it (between blocks, as before) */
+            double gain_i = model->score[best] - model->score[current];
+            int partner = -1;
+            double partner_gain = SBM_MARGIN;
+            for(int j = 0; j < n; j++){
+                if(z[j] != best){
+                    continue;
+                }
+                double gain = gain_i + sbm_move_gain(
+                    model, z, j, best, current, block_difference
+                ) - sbm_dyad_term(model, i, j, best, best) -
+                    sbm_dyad_term(model, i, j, current, current) +
+                    2.0 * sbm_dyad_term(model, i, j, current, best);
+                if(gain > partner_gain){
+                    partner_gain = gain;
+                    partner = j;
+                }
+            }
+
+            if(partner >= 0){
+                z[i] = best;
+                z[partner] = current;
+                changed = 1;
+            }
+
         }
 
     }
@@ -777,7 +962,9 @@ static void sbm_count(const int *z, int n, int K, int *counts){
 /* =========================================================================
  * Starting labels and kicks
  *
- * Every function leaves each block with at least one node.
+ * Every function leaves each block with at least `min_size` nodes (callers
+ * ensure that K * min_size <= n). With `min_size` = 1, the labels and the
+ * random numbers drawn are those of the functions without a minimum.
  * ========================================================================= */
 
 /* Random labels with nearly equal block sizes */
@@ -791,23 +978,34 @@ static void sbm_balanced_start(int *z, int n, int K, xoshiro256_state *state){
 }
 
 /* Random labels with random block sizes, every composition of n into K sizes
- * being equally likely: K - 1 distinct cut points split the n positions.
- * `cuts` is workspace of length n */
+ * of at least `min_size` being equally likely: K - 1 distinct cut points split
+ * m = n - K * (min_size - 1) positions into K positive parts, and every part
+ * gains min_size - 1 nodes. `cuts` is workspace of length n */
 static void sbm_unequal_start(
-    int *z, int n, int K, int *cuts, xoshiro256_state *state
+    int *z, int n, int K, int min_size, int *cuts, xoshiro256_state *state
 ){
 
-    /* Choose the positions (1 to n - 1) after which a new block begins */
-    for(int i = 0; i < n - 1; i++){
+    /* Choose the positions (1 to m - 1) after which a new block begins */
+    int m = n - K * (min_size - 1);
+    for(int i = 0; i < m - 1; i++){
         cuts[i] = i < K - 1;
     }
-    sbm_shuffle(cuts, n - 1, state);
+    sbm_shuffle(cuts, m - 1, state);
 
-    int block = 0;
+    /* Each block takes its part plus min_size - 1 nodes */
+    int block = 0, size = min_size - 1;
     for(int i = 0; i < n; i++){
         z[i] = block;
-        if(i < n - 1){
-            block += cuts[i];
+        if(size > 0){
+            size--;
+        }else if(i < n - 1){
+            /* Position among the m positions: the nodes so far without the
+             * min_size - 1 added to each block up to this one */
+            int position = i - (block + 1) * (min_size - 1);
+            if(position < m - 1 && cuts[position]){
+                block++;
+                size = min_size - 1;
+            }
         }
     }
     sbm_shuffle(z, n, state);
@@ -815,10 +1013,10 @@ static void sbm_unequal_start(
 }
 
 /* Moves `size` random nodes to a different random block, then refills any
- * emptied block with a random node of a block that has more than one.
- * `nodes` is workspace of length n; requires 1 < K < n */
+ * block below `min_size` with random nodes of blocks above it. `nodes` is
+ * workspace of length n; requires 1 < K < n */
 static void sbm_relabel_kick(
-    int *z, int n, int K, int size, int *counts, int *nodes,
+    int *z, int n, int K, int size, int min_size, int *counts, int *nodes,
     xoshiro256_state *state
 ){
 
@@ -833,9 +1031,9 @@ static void sbm_relabel_kick(
 
     sbm_count(z, n, K, counts);
     for(int r = 0; r < K; r++){
-        while(counts[r] == 0){
+        while(counts[r] < min_size){
             int i = sbm_random(n, state);
-            if(counts[z[i]] > 1){
+            if(counts[z[i]] > min_size){
                 counts[z[i]]--;
                 counts[r]++;
                 z[i] = r;
@@ -845,22 +1043,37 @@ static void sbm_relabel_kick(
 
 }
 
+/* Whether some block has at least 2 * `min_size` nodes, so that it can be
+ * split by `sbm_merge_split_kick` */
+static int sbm_can_split(const int *z, int n, int K, int min_size, int *counts){
+
+    sbm_count(z, n, K, counts);
+    for(int r = 0; r < K; r++){
+        if(counts[r] >= 2 * min_size){
+            return 1;
+        }
+    }
+    return 0;
+
+}
+
 /* Merges one block into another and splits a third in two: a random node of
  * the split block takes its neighbors there into the freed block (or a random
- * part of the block goes when that would move none or all of it). `nodes` is
- * workspace of length n; requires 2 < K < n */
+ * part of the block goes when that would move none of its neighbors, or leave
+ * either part with fewer than `min_size` nodes). `nodes` is workspace of
+ * length n; requires 2 < K < n and a block that `sbm_can_split` */
 static void sbm_merge_split_kick(
-    const int *edge, int *z, int n, int K, int *counts, int *nodes,
+    const int *edge, int *z, int n, int K, int min_size, int *counts, int *nodes,
     xoshiro256_state *state
 ){
 
     sbm_count(z, n, K, counts);
 
-    /* Block to split: any with at least two nodes */
+    /* Block to split: any with at least two nodes per part */
     int split;
     do{
         split = sbm_random(K, state);
-    }while(counts[split] < 2);
+    }while(counts[split] < 2 * min_size);
 
     /* Blocks to merge: two other blocks */
     int kept = (split + 1 + sbm_random(K - 1, state)) % K;
@@ -890,7 +1103,7 @@ static void sbm_merge_split_kick(
         moving += edge[first + (size_t) nodes[m] * n];
     }
 
-    if(moving > 1 && moving < members){
+    if(moving > 1 && moving >= min_size && moving <= members - min_size){
         for(int m = 0; m < members; m++){
             if(m == 0 || edge[first + (size_t) nodes[m] * n]){
                 z[nodes[m]] = freed;
@@ -900,7 +1113,7 @@ static void sbm_merge_split_kick(
     }
 
     /* A random part */
-    int part = 1 + sbm_random(members - 1, state);
+    int part = min_size + sbm_random(members - 2 * min_size + 1, state);
     for(int m = 0; m < part; m++){
         z[nodes[m]] = freed;
     }
@@ -915,22 +1128,25 @@ static void sbm_merge_split_kick(
  * search iteration changes the best labels (a "kick"), runs the EM from them,
  * and keeps the result if the objective improves. Kicks alternate between
  * moving `perturb_size` nodes and, with at least three blocks, merging two
- * blocks while splitting a third. There is no local search when the labels
+ * blocks while splitting a third (when a block can be split into two parts of
+ * at least `min_size_r` nodes). There is no local search when the labels
  * cannot differ (one block, or one block per node).
  *
- * `network_r` is a symmetric n x n double matrix of non-negative weights with
- * a zero diagonal; weights above `tolerance_r` are edges. `tau_r` is the
- * precision of the normal prior on the edge probabilities (0: none). Inputs are
- * checked in R.
+ * `network_r` is a symmetric n x n double matrix with a zero diagonal; weights
+ * with an absolute value above `tolerance_r` are edges, and the sign of an
+ * edge is its sign in `network_r`. `tau_r` is the precision of the normal
+ * prior on the edge probabilities (0: none). Every block keeps at least
+ * `min_size_r` nodes. Inputs are checked in R (K * min_size_r <= n).
  *
  * Returns a named list: membership, loglik, objective, start_objectives,
  * edge_probability (K x K), weights (2 x 2: within/between by mean/standard
- * deviation; NA when the weights are not used).
+ * deviation; NA when the weights are not used), negative (within, between;
+ * NA when the signs are not used).
  * ========================================================================= */
 SEXP r_estimate_sbm(
     SEXP network_r, SEXP blocks_r, SEXP nstart_r, SEXP ils_iterations_r,
     SEXP perturb_size_r, SEXP tolerance_r, SEXP max_sweeps_r, SEXP assortative_r,
-    SEXP seed_r, SEXP tau_r
+    SEXP seed_r, SEXP tau_r, SEXP min_size_r
 ){
 
     /* Inputs */
@@ -955,17 +1171,19 @@ SEXP r_estimate_sbm(
     model.n = n;
     model.K = K;
     model.assortative = asLogical(assortative_r);
+    model.min_size = asInteger(min_size_r);
     model.tau = asReal(tau_r);
     model.edge = (int *) R_alloc(cells, sizeof(int));
     model.edge_i = (int *) R_alloc(dyads, sizeof(int));
     model.edge_j = (int *) R_alloc(dyads, sizeof(int));
     model.standardized = (double *) R_alloc(dyads, sizeof(double));
+    model.negative = (int *) R_alloc(dyads + 1, sizeof(int));
     model.probability = (double *) R_alloc(pairs, sizeof(double));
     model.log_absent = (double *) R_alloc(pairs, sizeof(double));
     model.logit = (double *) R_alloc(pairs, sizeof(double));
     model.counts = (int *) R_alloc(K, sizeof(int));
     model.order = (int *) R_alloc(n, sizeof(int));
-    model.score = (double *) R_alloc(K, sizeof(double));
+    model.score = (double *) R_alloc(2 * (size_t) K, sizeof(double));
     model.node_edges = (double *) R_alloc(K, sizeof(double));
     model.dyads = (double *) R_alloc(pairs, sizeof(double));
     model.edges = (double *) R_alloc(pairs, sizeof(double));
@@ -985,17 +1203,21 @@ SEXP r_estimate_sbm(
 
     /* Edge existence */
     for(size_t index = 0; index < cells; index++){
-        model.edge[index] = weight[index] > tolerance;
+        model.edge[index] = fabs(weight[index]) > tolerance;
     }
 
-    /* Edges and their weights, and whether the weights differ */
+    /* Edges, their absolute weights and signs, and whether the weights
+     * differ */
     model.total_edges = 0;
     model.use_weights = 0;
+    int negatives = 0;
     for(int j = 0; j < n; j++){
         for(int i = j + 1; i < n; i++){
             size_t index = i + (size_t) j * n;
             if(model.edge[index]){
-                double value = weight[index];
+                double value = fabs(weight[index]);
+                model.negative[model.total_edges] = weight[index] < 0.0;
+                negatives += weight[index] < 0.0;
                 if(model.total_edges > 0 && value != model.standardized[0]){
                     model.use_weights = 1;
                 }
@@ -1041,6 +1263,14 @@ SEXP r_estimate_sbm(
     model.density = fmin(
         fmax(density, SBM_PROBABILITY_MINIMUM), 1.0 - SBM_PROBABILITY_MINIMUM
     );
+
+    /* Signs hold information about the blocks only when some, but not all,
+     * edges are negative */
+    model.use_signs = negatives > 0 && negatives < model.total_edges;
+    model.negative_density = model.total_edges > 0 ? fmin(
+        fmax((double) negatives / model.total_edges, SBM_PROBABILITY_MINIMUM),
+        1.0 - SBM_PROBABILITY_MINIMUM
+    ) : SBM_PROBABILITY_MINIMUM;
 
     /* Standardized weights: divided by the largest, then centered and scaled to
      * unit variance (so that nothing overflows or loses precision) */
@@ -1106,7 +1336,7 @@ SEXP r_estimate_sbm(
         if(start % 2 == 0){
             sbm_balanced_start(z, n, K, &state);
         }else{
-            sbm_unequal_start(z, n, K, nodes, &state);
+            sbm_unequal_start(z, n, K, model.min_size, nodes, &state);
         }
 
         double objective = sbm_cem(&model, z, max_sweeps, &state, NULL, 0.0);
@@ -1133,12 +1363,17 @@ SEXP r_estimate_sbm(
         for(int i = 0; i < n; i++){
             z[i] = best_z[i];
         }
-        if(K > 2 && iteration % 2 == 1){
+        if(
+            K > 2 && iteration % 2 == 1 &&
+            sbm_can_split(z, n, K, model.min_size, model.counts)
+        ){
             sbm_merge_split_kick(
-                model.edge, z, n, K, model.counts, nodes, &state
+                model.edge, z, n, K, model.min_size, model.counts, nodes, &state
             );
         }else{
-            sbm_relabel_kick(z, n, K, size, model.counts, nodes, &state);
+            sbm_relabel_kick(
+                z, n, K, size, model.min_size, model.counts, nodes, &state
+            );
         }
 
         /* Accept only improvements */
@@ -1181,13 +1416,20 @@ SEXP r_estimate_sbm(
             model.top * model.spread * sqrt(model.variance[s]) : NA_REAL;
     }
 
+    /* Probability that an edge is negative (within, between) */
+    SEXP negative_r = PROTECT(allocVector(REALSXP, 2));
+    for(int s = 0; s < 2; s++){
+        REAL(negative_r)[s] = model.use_signs ?
+            model.negative_probability[s] : NA_REAL;
+    }
+
     SEXP loglik_r = PROTECT(ScalarReal(model.loglik));
     SEXP objective_r = PROTECT(ScalarReal(model.objective));
 
     /* Named return list */
     const char *names[] = {
         "membership", "loglik", "objective", "start_objectives",
-        "edge_probability", "weights", ""
+        "edge_probability", "weights", "negative", ""
     };
     SEXP result = PROTECT(mkNamed(VECSXP, names));
     SET_VECTOR_ELT(result, 0, membership_r);
@@ -1196,10 +1438,11 @@ SEXP r_estimate_sbm(
     SET_VECTOR_ELT(result, 3, start_objectives_r);
     SET_VECTOR_ELT(result, 4, probability_r);
     SET_VECTOR_ELT(result, 5, weights_r);
+    SET_VECTOR_ELT(result, 6, negative_r);
 
-    /* start_objectives, membership, probability, weights, loglik, objective,
-     * result */
-    UNPROTECT(7);
+    /* start_objectives, membership, probability, weights, negative, loglik,
+     * objective, result */
+    UNPROTECT(8);
 
     return result;
 

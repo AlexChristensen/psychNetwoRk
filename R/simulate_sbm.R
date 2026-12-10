@@ -468,8 +468,7 @@ simulate_sbm <- function(
 
       # Get block matrix
       block_matrix <- generate_sbm(
-        membership_matrix, blocks, membership,
-        membership_matrix, density_matrix, lower_triangle
+        membership_matrix, blocks, membership, density_matrix, lower_triangle
       )
 
       # Check block matrix
@@ -639,10 +638,9 @@ simulate_sbm_errors <- function(
 
 #' @noRd
 # Generate SBM ----
-# Updated 14.03.2026
+# Updated 10.12.2026
 generate_sbm <- function(
-    block_matrix, blocks, membership,
-    membership_matrix, density_matrix, lower_triangle
+    block_matrix, blocks, membership, density_matrix, lower_triangle
 )
 {
 

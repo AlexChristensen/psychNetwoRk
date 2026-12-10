@@ -991,15 +991,6 @@ sparse_network <- function(network)
 }
 
 #' @noRd
-# Positive definite matrix ----
-# Logical for whether a matrix is positive definite
-# Updated 05.11.2024
-is_positive_definite <- function(data)
-{
-  return(all(eigen(data, symmetric = TRUE, only.values = TRUE)$values > .Machine$double.eps))
-}
-
-#' @noRd
 # Fast kappa exact ----
 # Updated 11.03.2026
 fast_kappa <- function(X)

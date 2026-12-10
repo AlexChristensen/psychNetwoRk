@@ -146,7 +146,7 @@ print.pn_sbm <- function(x, ...)
 }
 
 # Summary `pn_sbm`
-# Updated 03.12.2026
+# Updated 10.12.2026
 #' @export
 summary.pn_sbm <- function(object, ...)
 {
@@ -157,6 +157,12 @@ summary.pn_sbm <- function(object, ...)
   # Edge weights
   pn_section("Normal parameters of edge weights")
   print(round(object$weights, 3))
+
+  # Edge signs
+  if(!is.null(object$negative) && !anyNA(object$negative)){
+    pn_section("Probability that an edge is negative")
+    print(round(object$negative, 3))
+  }
 
   # Block membership
   pn_section("Membership")

@@ -17,6 +17,7 @@ export(smallworldness)
 export(weibull_parameters)
 importFrom(methods,is)
 importFrom(stats,
+  approx,
   cov2cor,
   optim,
   optimize,

@@ -600,12 +600,9 @@ get_neighbors <- function(nodes, density)
 
 #' @noRd
 # Generate lattice ----
-# Updated 18.03.2026
+# Updated 10.12.2026
 lattice_generate <- function(nodes, neighbors)
 {
-
-  # Set node sequence
-  node_sequence <- seq_len(nodes)
 
   # Set up distance matrix
   distance_matrix <- ring_distance(nodes)
