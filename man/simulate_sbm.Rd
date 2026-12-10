@@ -35,17 +35,28 @@ Number of community blocks. With more than one block, absolute edge weights
 follow the Weibull distribution described in \code{snr}. With
 \code{blocks = 1} (a unidimensional network), edge weights are instead
 generated to resemble the partial correlations of a unidimensional latent
-factor model. Absolute weights of all possible edges are drawn from a
-log-normal distribution,
-\eqn{\exp(\mu + \sigma Z)} with \eqn{Z \sim N(0, 1)}, where \eqn{\mu}
-(\code{meanlog}) is drawn from \eqn{U(-2.679, -1.414)} and \eqn{\sigma}
-(\code{sdlog}) from \eqn{U(0.106, 0.277)} once per network (the ranges
-span the 5th to 95th quantiles of log-normal parameters fit to
-unidimensional latent factor model networks). Weights are therefore always
-positive. These weights do not depend on \code{snr} or
-\code{nodes} (beyond the number of possible edges); the Weibull model is
-not used. Edge selection (see \code{snr}), the maximum weight check, and
-ridge conditioning are applied in the same way as with multiple blocks.}
+factor model, without specifying factor loadings. Under a unidimensional
+factor model, every partial correlation lies between zero and its
+zero-order correlation (van Bork et al., 2018) and the partial correlations
+shrink toward zero as the number of variables increases (Waldorp & Marsman,
+2021). With a mean zero-order correlation \eqn{\bar{r}} among
+\eqn{p = } \code{sum(nodes)} variables, the mean partial correlation is
+\deqn{\bar{\rho} = \frac{\bar{r}}{1 + (p - 2)\bar{r}},}
+which is exact for equal loadings and keeps the mean node strength,
+\eqn{(p - 1)\bar{\rho}}, below one. Once per network, \eqn{\bar{r}} is drawn
+from \eqn{U(0.25, 0.49)} (the zero-order correlations of loadings between
+0.50 and 0.70) and \eqn{\sigma} (\code{sdlog}) from \eqn{U(0.106, 0.277)}
+(the 5th to 95th quantiles of log-normal fits to the partial correlations of
+unidimensional latent factor models, which do not depend on the number of
+variables). Absolute weights of all possible edges are then drawn from a
+log-normal distribution with expected value \eqn{\bar{\rho}},
+\eqn{\exp(\log\bar{\rho} - \sigma^2 / 2 + \sigma Z)} with
+\eqn{Z \sim N(0, 1)}. Weights are therefore always positive and become
+weaker as \code{nodes} increases. They do not depend on \code{snr}, the
+Weibull model is not used, and the warnings about the range of the
+empirical networks for \code{nodes} and \code{snr} are not given. Edge
+selection (see \code{snr}), the maximum weight check, and ridge conditioning
+are applied in the same way as with multiple blocks.}
 
 \item{density_matrix}{Matrix (dim = \code{blocks x blocks}).
 A symmetric numeric matrix specifying edge probabilities within and between
@@ -264,8 +275,9 @@ a Weibull distribution whose parameters are predicted from the network size
 and signal-to-noise ratio using a Seemingly Unrelated
 Regression (SUR) model fitted to 194 empirical psychometric networks
 (Huth et al., 2025). With a single block (\code{blocks = 1}), edge weights
-are instead drawn from a log-normal distribution based on unidimensional
-latent factor models and \code{snr} has no effect on them (see \code{blocks}). The
+are instead drawn from a log-normal distribution centered on the mean partial
+correlation implied by a unidimensional latent factor model, which shrinks
+with the number of nodes, and \code{snr} has no effect on them (see \code{blocks}). The
 resulting population partial correlation matrix is used to generate
 multivariate normal (or skewed) data.
 
@@ -430,6 +442,19 @@ Huth, K. B. S., Haslbeck, J. M. B., Keetelaar, S., Van Holst, R. J., &
 Marsman, M. (2025). Statistical evidence in psychological networks.
 \emph{Nature Human Behaviour}.
 \doi{10.1038/s41562-025-02314-2}
+
+\strong{Partial correlations implied by unidimensional factor models} \cr
+van Bork, R., Grasman, R. P. P. P., & Waldorp, L. J. (2018).
+Unidimensional factor models imply weaker partial correlations than
+zero-order correlations.
+\emph{Psychometrika}, \emph{83}(2), 443--452.
+\doi{10.1007/s11336-018-9607-z}
+
+Waldorp, L., & Marsman, M. (2021).
+Relations between networks, regression, partial correlation, and the latent
+variable model.
+\emph{Multivariate Behavioral Research}.
+\doi{10.1080/00273171.2021.1938959}
 
 \strong{Ridge regularization to a condition number} \cr
 Peeters, C. F., van de Wiel, M. A., & van Wieringen, W. N. (2020).

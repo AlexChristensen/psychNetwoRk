@@ -24,7 +24,7 @@ check_bounds <- function(shape, scale)
 # infinite loop when no residual brings the parameters within bounds)
 # When no pair is within the bounds, a warning is sent (if `warn = TRUE`)
 # and all bootstrapped parameters are returned instead
-# Updated 21.11.2026
+# Updated 10.12.2026
 feasible_weibull <- function(nodes, snr, warn = TRUE)
 {
 
@@ -32,7 +32,12 @@ feasible_weibull <- function(nodes, snr, warn = TRUE)
   weibull_weights <- get(data("weibull_weights", package = "psychNetwoRk", envir = environment()))
 
   # Predicted parameters
-  predicted <- weibull_parameters(nodes = nodes, snr = snr, bootstrap = FALSE)
+  # (the warning for `nodes` outside of the empirical range is only sent when `warn = TRUE`)
+  predicted <- if(warn){
+    weibull_parameters(nodes = nodes, snr = snr, bootstrap = FALSE)
+  }else{
+    suppressWarnings(weibull_parameters(nodes = nodes, snr = snr, bootstrap = FALSE))
+  }
 
   # Bootstrapped parameters
   shape <- predicted[["shape"]] + weibull_weights$shape$residuals
@@ -76,7 +81,7 @@ weibull_xoshiro <- function(n, shape, scale)
 
 #' @noRd
 # Generate edge values
-# Updated 06.12.2026
+# Updated 10.12.2026
 generate_edges <- function(nonzero, p, snr, blocks, max_attempts = 1000)
 {
 
@@ -97,12 +102,18 @@ generate_edges <- function(nonzero, p, snr, blocks, max_attempts = 1000)
     params <- feasible[shuffle(seq_len(nrow(feasible)), 1),]
 
     # Generate edge weights
-    if(blocks_flag){ # Unidimensional: log-normal fit to latent factor model partial correlations
-      # Log-normal parameters (5th and 95th quantiles of fits to unidimensional
-      # networks) are drawn once per network, like the Weibull parameters
-      meanlog <- runif_xoshiro(1, min = -2.679, max = -1.414)
+    if(blocks_flag){ # Unidimensional: partial correlations implied by a one-factor model
+      # Mean zero-order correlation (positive manifold), drawn once per network
+      rbar <- runif_xoshiro(1, min = 0.25, max = 0.49)
+      # Mean partial correlation implied by a unidimensional factor model
+      # (van Bork et al., 2018; Waldorp & Marsman, 2021), which shrinks with
+      # the number of nodes such that node strength (p - 1) * pbar < 1
+      pbar <- rbar / (1 + (p - 2) * rbar)
+      # Dispersion of the log weights does not depend on the number of nodes
+      # (5th and 95th quantiles of log-normal fits to unidimensional networks)
       sdlog <- runif_xoshiro(1, min = 0.106, max = 0.277)
-      weights <- exp(meanlog + rnorm_ziggurat(possible_edges) * sdlog)
+      # Log-normal centered so that the expected weight is `pbar`
+      weights <- exp(log(pbar) - sdlog^2 / 2 + rnorm_ziggurat(possible_edges) * sdlog)
     }else{ # Multidimensional or small-world
       weights <- weibull_xoshiro(
         possible_edges, shape = params[["shape"]], scale = params[["scale"]]
@@ -393,11 +404,11 @@ default_sign_balance <- function()
 
 #' @noRd
 # Input checks shared by `simulate_sbm` and `simulate_smallworld` ----
-# Updated 20.11.2026
+# Updated 10.12.2026
 check_simulation_inputs <- function(
     nodes, snr, negative_proportion, maximum_negative, sample_size,
     skew, skew_range, target_condition, max_correlation, max_iterations,
-    function_name
+    function_name, weibull = TRUE
 )
 {
 
@@ -407,7 +418,8 @@ check_simulation_inputs <- function(
   range_error(snr, c(0.01, Inf), function_name)
 
   # Send warning if beyond bounds
-  if((snr < 0.64) | (snr > 1.72)){
+  # (only when edge weights come from the Weibull model)
+  if(weibull && ((snr < 0.64) | (snr > 1.72))){
     warning(
       paste0(
         "The signal-to-noise ratio specified (", round(snr, 2), ") is beyond ",
@@ -417,7 +429,9 @@ check_simulation_inputs <- function(
   }
 
   # Warn if Weibull parameters within the empirical bounds cannot be generated
-  invisible(feasible_weibull(nodes, snr, warn = TRUE))
+  if(weibull){
+    invisible(feasible_weibull(nodes, snr, warn = TRUE))
+  }
 
   # Errors for 'negative_proportion'
   typeof_error(negative_proportion, "numeric", function_name)
