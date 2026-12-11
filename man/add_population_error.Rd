@@ -37,10 +37,11 @@ the contribution of many random minor factors whose loadings decay
 geometrically. The minor factors take a proportion of each node's residual
 variance (the variance of the node that is not explained by the other
 nodes, \eqn{1 - R^2}, the analog of a uniqueness in a network) and this
-proportion is optimized. The network is rescaled to the remaining variance
-of each node (the partial correlations of the true network are unchanged),
-so the population is the true network plus latent minor factors (a residual
-network model)
+proportion is optimized. The correlations from the minor factors are added
+to the original correlations, which are unchanged (as in
+\code{latentFactoR}, where minor factors take a share of each uniqueness),
+and the diagonal remains one. The minor factors distort the network, which
+gives the pseudo-true network (\code{Omega_pseudo})
 
 \item \code{"wb"} --- Wu and Browne (2015). The population correlation
 matrix with error is the inverse of a Wishart draw for the precision matrix
@@ -61,9 +62,9 @@ half and one times a common size, and the common size is optimized
 }}
 
 \item{metric}{Character (length = 1).
-Fit index used as the objective criterion. The true network is fit to the
-population correlation matrix with error (constrained maximum likelihood)
-and the error is optimized so that \code{metric} equals \code{fit_value}.
+Fit index used as the objective criterion. The error is optimized so that
+\code{metric} of the true network (original parameters, no refit) equals
+\code{fit_value}.
 Defaults to the fit index that is consistent with \code{method}:
 \code{"CFI"} for \code{"cb"} and \code{"tkl"}, \code{"RMSEA"} for
 \code{"wb"} (the dispersion is approximately RMSEA\eqn{^2}), and
@@ -196,14 +197,15 @@ A list containing the parameters used to generate population error:
 \item \code{fit_value} --- Target value of \code{metric}
 
 \item \code{achieved} --- Value of \code{metric} achieved by the true network
-fit to the population correlation matrix with error
+(original parameters) for the population correlation matrix with error
 
 \item \code{fit} --- Named vector of all fit indices (\code{CFI},
 \code{TLI}, \code{RMSEA}, and \code{SRMR}) achieved (population values for
-the known graph; see Details)
+the true network with its original parameters; see Details)
 
-\item \code{delta} --- Minimum of the (maximum likelihood) discrepancy
-function corresponding to the achieved fit
+\item \code{delta} --- Maximum likelihood discrepancy between the population
+correlation matrix with error and the original population correlation
+matrix, corresponding to the achieved fit
 
 \item \code{error} --- Matrix of the error that was added to the
 original population correlation matrix
@@ -252,10 +254,9 @@ of the minor factor loadings in the population),
 taken by the minor factors), \code{minor_variances} (variance of each node
 due to the minor factors, \eqn{s}), \code{residual_variances} (variance of
 each node not explained by the other nodes), \code{minor_factors}, and
-\code{decay}. Because the network is rescaled, the population correlation
-matrix is
-\code{tcrossprod(sqrt(1 - s)) * original_correlation +
-tcrossprod(minor_loadings)}
+\code{decay}. The population correlation matrix is
+\code{original_correlation + error}, where the off-diagonal of
+\code{tcrossprod(minor_loadings)} equals \code{error}
 
 \item \code{"wb"} --- \code{dispersion} (optimized dispersion, approximately
 RMSEA\eqn{^2}) and \code{wishart_df} (degrees of freedom of the Wishart
@@ -284,24 +285,30 @@ See examples to get started
 }
 \details{
 The error is generated with one of four methods (see \code{method}) and
-optimized so that the \code{metric} of the true network, fit to the
-population correlation matrix with error using constrained maximum
-likelihood (i.e., the known graph), equals \code{fit_value}. The error added
+optimized so that the \code{metric} of the true network, with its original
+parameters (no refit), equals \code{fit_value}. The error added
 to any cell of the original population correlation matrix is limited to the
 range -1 to 1 and the population correlation matrix with error is always
 positive definite.
 
 The fit indices are population values (infinite sample size) computed from
 the maximum likelihood discrepancy \eqn{F} between the population
-correlation matrix with error, \eqn{\Sigma}, and the correlation matrix
-implied by the true network fit to it (\eqn{df} are the degrees of freedom
-of the true network, the number of edges that are zero):
+correlation matrix with error, \eqn{\Sigma}, and the original population
+correlation matrix of the true network, \eqn{R} (\eqn{df} are the degrees
+of freedom of the true network, the number of edges that are zero):
 \eqn{RMSEA = \sqrt{F / df}} and \eqn{CFI = 1 - F / F_0}, where
 \eqn{F_0 = -\log|\Sigma|} is the discrepancy of the independence model
 (\eqn{TLI = 1 - (F / df) / (F_0 / df_0)} with
-\eqn{df_0 = p (p - 1) / 2} for \eqn{p} nodes). These are the values of
-\code{\link{network_fit}} for the known graph as the sample size approaches
-infinity
+\eqn{df_0 = p (p - 1) / 2} for \eqn{p} nodes). Because the true network is
+not refit, the fit indices count both the error that changes the network
+and the error that it cannot represent. With the known graph \eqn{G} (the
+true network fit to \eqn{\Sigma} by constrained maximum likelihood, which
+gives the pseudo-true network), the discrepancy splits exactly as
+\eqn{F(\Sigma, R) = F(\Sigma, G) + F(G, R)}: the misfit of the known graph
+(the only part that \code{\link{network_fit}} of the known graph sees as
+the sample size approaches infinity) plus the shift of the network. A
+network re-estimated from data with error therefore fits better than
+\code{fit_value}
 
 Each optimization attempt uses new random draws of the error. Attempts
 continue (up to \code{max_iterations}) until \code{fit_value} is matched

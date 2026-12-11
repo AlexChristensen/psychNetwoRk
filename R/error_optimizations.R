@@ -2,16 +2,21 @@
 #### Population Error Optimization Functions ####
 #%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%#
 
-# The true network (known graph) is fit to the population correlation matrix
-# with error by constrained maximum likelihood (GLASSO with zero constraints
-# and no penalty). The constrained maximum likelihood problem of a Gaussian
-# graphical model is convex with a unique solution (Dempster, 1972). GLASSO
-# is always started cold: warm starts from the solution of a different
-# population matrix can stall GLASSO's inner coordinate descent (which is not
-# bounded by `maxit`)
+# Fit indices compare the population correlation matrix with error to the
+# original population correlation matrix of the true network (no refit), so
+# error that changes the edges counts as well as error on the zero edges. For
+# the known graph G (the true network fit to the matrix with error by
+# constrained maximum likelihood), the discrepancy splits exactly:
+#   F(Sigma, R) = F(Sigma, G) + F(G, R)   (misfit + shift of the network)
+# The known graph gives the pseudo-true network. It is obtained with GLASSO
+# (zero constraints and no penalty); the constrained maximum likelihood problem
+# of a Gaussian graphical model is convex with a unique solution (Dempster,
+# 1972). GLASSO is always started cold: warm starts from the solution of a
+# different population matrix can stall GLASSO's inner coordinate descent
+# (which is not bounded by `maxit`)
 #
 # Fit indices are population values computed from the maximum likelihood
-# discrepancy F (no sample size):
+# discrepancy F (no sample size; df are the zero edges of the true network):
 #   RMSEA = sqrt(F / df)
 #   CFI = 1 - F / F0, where F0 = -log|Sigma| (independence model)
 #   TLI = 1 - (F / df) / (F0 / df0), where df0 = p (p - 1) / 2
@@ -155,48 +160,11 @@ fit_indices <- function(
 }
 
 #' @noRd
-# Fit indices of the known graph (constrained maximum likelihood)
-# Updated 25.11.2026
-refit_indices <- function(R_population, network, df, start = NULL)
-{
-
-  # Check positive definiteness
-  population_chol <- try(chol(R_population), silent = TRUE)
-  if(is(population_chol, "try-error")){
-    return(list(valid = FALSE))
-  }
-
-  # Obtain known graph
-  known <- try(known_graph(R_population, network, start = start), silent = TRUE)
-
-  # Check for errors and non-convergence
-  # (a non-converged solution overstates misfit)
-  if(is(known, "try-error") || !isTRUE(known$converged)){
-    return(list(valid = FALSE))
-  }
-
-  # Obtain fit of the known graph
-  reference <- try(reference_model(known$W), silent = TRUE)
-  if(is(reference, "try-error")){
-    return(list(valid = FALSE))
-  }
-  fit <- fit_indices(R_population, reference, df, population_chol = population_chol)
-
-  # Add known graph
-  if(fit$valid){
-    fit$model <- known
-  }
-
-  # Return fit
-  return(fit)
-
-}
-
-#' @noRd
-# Refit function of the known graph
+# Fit function of the true network (no refit: the original population
+# correlation matrix in `reference` is the model-implied matrix)
 # Returns a function of the scalar parameter
-# Updated 25.11.2026
-scalar_refit <- function(population, network, df)
+# Updated 11.12.2026
+scalar_fit <- function(population, reference, df)
 {
 
   # Return function
@@ -209,8 +177,8 @@ scalar_refit <- function(population, network, df)
         return(list(valid = FALSE))
       }
 
-      # Return fit of known graph
-      return(refit_indices(R_population, network, df))
+      # Return fit of the true network
+      return(fit_indices(R_population, reference, df))
 
     }
   )
@@ -380,16 +348,16 @@ solve_scalar <- function(
 }
 
 #' @noRd
-# Solve with refits of the known graph
-# Updated 25.11.2026
-solve_refit <- function(
-    population, network, df, lower, upper, metric, target,
+# Solve with the fit of the true network (no refit)
+# Updated 11.12.2026
+solve_fit <- function(
+    population, reference, df, lower, upper, metric, target,
     spacing = "geometric"
 )
 {
   return(
     solve_scalar(
-      scalar_refit(population, network, df), lower, upper,
+      scalar_fit(population, reference, df), lower, upper,
       metric, target, spacing = spacing
     )
   )
@@ -702,25 +670,32 @@ CB_optimize <- function(
 
 #' @noRd
 # Tucker, Koopman, and Linn (1969) population correlation matrix
-# The true network is rescaled and minor factors are added:
-#   S R S + T M T, where S^2 = 1 - share, T^2 = share, and M has a unit diagonal
-# Rescaling nodes keeps the network in its model class (the zero pattern of the
-# precision matrix and all partial correlations are scale invariant) so the
-# minor factors are the only error that is added. Subtracting a diagonal from
-# the covariance matrix instead would add conditional dependencies among
-# non-neighbors. The diagonal is exactly one (each node's variance is
-# `1 - share` from the network and `share` from the minor factors)
-# Updated 25.11.2026
+# The error is added to the original correlations, which are unchanged:
+#   R + E, where E = T M T off the diagonal (zero on the diagonal),
+#   T^2 = share, and M has a unit diagonal
+# as in {latentFactoR}, with each node's residual variance in place of the
+# uniqueness. The minor factors distort the network, which gives the
+# pseudo-true network. The matrix is not positive definite for every
+# `variance`, so `NULL` is returned when it is not (the allowed values are an
+# interval from zero because the matrix is linear in `variance`)
+# Updated 11.12.2026
 TKL_population <- function(variance, minor, R, residual_variances)
 {
 
   # Share of each node's variance that is from the minor factors
   share <- variance * residual_variances
 
+  # Add minor factor correlations (diagonal remains one)
+  R_population <- R + tcrossprod(sqrt(share)) * minor
+  diag(R_population) <- 1
+
+  # Check positive definiteness
+  if(is(try(chol(R_population), silent = TRUE), "try-error")){
+    return(NULL)
+  }
+
   # Return population correlation matrix
-  return(
-    tcrossprod(sqrt(1 - share)) * R + tcrossprod(sqrt(share)) * minor
-  )
+  return(R_population)
 
 }
 
@@ -729,12 +704,11 @@ TKL_population <- function(variance, minor, R, residual_variances)
 # Random minor factors with geometrically decaying loadings contribute a
 # proportion `variance` of each node's residual variance, 1 / [R^-1]_ii =
 # 1 - R^2_i (a network has no common and unique variance so the variance that
-# is not explained by the other nodes is the analog of the uniqueness); the
-# network part of each node is rescaled to the remaining variance. This is the
-# residual network form of generalized network psychometrics: latent factors
-# (here, the minor factors) plus a network. The proportion `variance` (between
-# 0 and 1) is solved for the target metric
-# Updated 27.11.2026
+# is not explained by the other nodes is the analog of the uniqueness); their
+# correlations are added to the original correlations (as in {latentFactoR}).
+# The proportion `variance` (between 0 and the largest value with a positive
+# definite matrix) is solved for the target metric
+# Updated 11.12.2026
 TKL_optimize <- function(
     metric, target, R, network, nodes, df,
     minor_factors, decay, reference = reference_model(R)
@@ -760,17 +734,21 @@ TKL_optimize <- function(
   # Residual variances (variance not explained by the other nodes)
   residual_variances <- 1 / diag(reference$inverse)
 
-  # Solve for the variance proportion (the population correlation matrix is
-  # positive definite because it is the sum of a positive definite and positive
-  # semi-definite matrix)
-  solution <- solve_refit(
-    function(variance){TKL_population(variance, minor, R, residual_variances)},
-    network, df, lower = 0, upper = 1,
+  # Population correlation matrix with error (`NULL` when not positive definite)
+  population <- function(variance){
+    TKL_population(variance, minor, R, residual_variances)
+  }
+
+  # Solve for the variance proportion up to the largest proportion that gives
+  # a positive definite matrix
+  solution <- solve_fit(
+    population, reference, df, lower = 0, upper = largest_allowed(population),
     metric = metric, target = target
   )
 
-  # Add minor factors (loadings in the metric of the population: their sums of
-  # squares are the variance that they contribute to each node)
+  # Add minor factors (loadings in the metric of the population: their
+  # cross-products are the error and their sums of squares are the variance
+  # that they take from each node's residual variance)
   if(isTRUE(solution$valid)){
     share <- solution$parameter * residual_variances
     solution$method_parameters <- list(
@@ -845,9 +823,9 @@ WB_optimize <- function(metric, target, R, network, nodes, df, reference = refer
 
   # Solve for the dispersion
   # (dispersion v = 1 / m, with m > nodes - 1; v is approximately RMSEA^2)
-  solution <- solve_refit(
+  solution <- solve_fit(
     function(log_dispersion){WB_population(log_dispersion, draws, R)},
-    network, df, lower = log(1e-06), upper = log(1 / nodes),
+    reference, df, lower = log(1e-06), upper = log(1 / nodes),
     metric = metric, target = target, spacing = "linear"
   )
 
@@ -949,8 +927,8 @@ HB_optimize <- function(
     maximum_size < largest_allowed(function(size){population(size, FALSE)})
 
   # Solve
-  solution <- solve_refit(
-    population, network, df, lower = 0, upper = maximum_size,
+  solution <- solve_fit(
+    population, reference, df, lower = 0, upper = maximum_size,
     metric = metric, target = target
   )
 

@@ -1,5 +1,27 @@
 Version 0.1.0
 
+o CHANGE: `add_population_error()` computes the fit indices of the true
+  network with its original parameters (the original population correlation
+  matrix is the model-implied matrix) instead of refitting the true network to
+  the matrix with error. Fit now counts error that changes the network (the
+  shift to the pseudo-true network) as well as error on the zero edges; the
+  discrepancy splits exactly into these two parts. A refit network absorbs
+  almost all error in dense networks (e.g., one block with few zero edges),
+  where CFI = .97 was out of reach. Degrees of freedom are still the number of
+  zero edges. The known graph is fit once afterward for `Omega_pseudo` and
+  `discrepancy`, so the search is also faster
+
+o CHANGE: `add_population_error(method = "tkl")` adds the error to the
+  original correlations (`original_correlation + error`), which are no longer
+  rescaled, as in {latentFactoR}. The minor factors still take a proportion of
+  each node's residual variance, and the off-diagonal of
+  `tcrossprod(minor_loadings)` is now exactly the error. Rescaling shrank every
+  original correlation, which added error that a refit network absorbs (so it
+  barely changes the fit indices) but that still counts toward the size of the
+  error. The minor factors distort the network, which gives the pseudo-true
+  network (`Omega_pseudo`). The matrix is no longer positive definite for every
+  proportion, so the search is limited to the largest proportion that is
+
 o NEW: `estimate_sbm()` uses the signs of the edges (`signed = TRUE`), as in
   `simulate_sbm()`, where edges within blocks are always positive and only
   edges between blocks can be negative. The probability that an edge is
