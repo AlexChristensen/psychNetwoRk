@@ -13,7 +13,10 @@
 #'
 #' @param lattice Matrix (optional).
 #' A pre-computed lattice adjacency matrix to use as the regular-network
-#' reference for the \code{"omega"} and \code{"SWP"} methods.
+#' reference for the \code{"omega"}, \code{"SWI"}, and \code{"SWP"} methods.
+#' When \code{weighted = TRUE}, the weights of \code{network} are assigned to
+#' the edges of the supplied lattice by ring distance (as in
+#' \code{\link[psychNetwoRk]{proxswap_lattice}} with \code{weighted = TRUE}).
 #' If not provided, a lattice is generated automatically via
 #' \code{\link[psychNetwoRk]{proxswap_lattice}}. Ignored by \code{"analytical"}
 #' and \code{"S"}
@@ -76,7 +79,8 @@
 #' average local transitivity (\eqn{\bar{C}}). When \code{weighted = TRUE},
 #' edge weights are reassigned to each random graph topology and the lattice
 #' is constructed with \code{weighted = TRUE}. Values are bounded to
-#' \eqn{[0, 1]}. Note: SWI and SWP were
+#' \eqn{[0, 1]} (\code{NA} when the lattice and random references have the
+#' same path length or clustering coefficient). Note: SWI and SWP were
 #' developed independently and concurrently; both apply the same
 #' double-normalization framework but differ in how the two deviation terms
 #' are combined (product vs. Euclidean distance). Values close to 1 indicate
@@ -88,7 +92,8 @@
 #' \deqn{\phi = 1 - \sqrt{\frac{\Delta_C^2 + \Delta_L^2}{2}}}
 #' where \eqn{\Delta_C = (C_{\text{latt}} - C) / (C_{\text{latt}} - C_{\text{rand}})}
 #' and \eqn{\Delta_L = (L - L_{\text{rand}}) / (L_{\text{latt}} - L_{\text{rand}})}.
-#' Both \eqn{\Delta_C} and \eqn{\Delta_L} are bounded to \eqn{[0, 1]},
+#' Both \eqn{\Delta_C} and \eqn{\Delta_L} are bounded to \eqn{[0, 1]}
+#' (and set to 1 when the references make them undefined),
 #' guaranteeing \eqn{\phi \in [0, 1]}. Random graphs preserve the degree
 #' sequence via edge-switching. The clustering coefficient uses average
 #' local transitivity (\eqn{\bar{C}}). When \code{weighted = TRUE}, edge

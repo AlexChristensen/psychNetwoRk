@@ -53,11 +53,15 @@ o CHANGE: The documentation of `estimate_sbm()` describes how it relates to
 
 o CHANGE: `simulate_sbm()` with `blocks = 1` now draws edge weights from a
   log-normal distribution based on unidimensional latent factor models instead
-  of the Weibull model: each possible edge is exp(meanlog + N(0, 1) * sdlog),
-  with meanlog ~ U(-2.679, -1.414) and sdlog ~ U(0.106, 0.277) drawn once per
-  network (ranges are the 5th to 95th quantiles of the fitted log-normal
-  parameters), so weights are always positive. `snr` does not change these weights, and the
-  returned `weibull` element holds only the sampled (unused) Weibull
+  of the Weibull model. A mean zero-order correlation rbar ~ U(0.25, 0.49) is
+  drawn once per network and gives the mean partial correlation of a
+  unidimensional factor model, pbar = rbar / (1 + (p - 2) * rbar), which
+  shrinks with the number of nodes p. Each possible edge is
+  exp(log(pbar) - sdlog^2 / 2 + N(0, 1) * sdlog), with sdlog fixed at 0.05
+  (from unidimensional structures simulated with {latentFactoR}), so weights
+  are always positive and their expected value is pbar. `snr` does not change
+  these weights, and the returned `weibull` element holds only the sampled
+  (unused) Weibull
   parameters. Edge selection, the maximum weight check, and ridge conditioning
   are unchanged. `simulate_smallworld()` and `blocks > 1` still use the Weibull
   model

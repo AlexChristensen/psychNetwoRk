@@ -102,22 +102,31 @@ generate_edges <- function(nonzero, p, snr, blocks, max_attempts = 1000)
     params <- feasible[shuffle(seq_len(nrow(feasible)), 1),]
 
     # Generate edge weights
-    if(blocks_flag){ # Unidimensional: partial correlations implied by a one-factor model
+    if(blocks_flag){
+
+      # Unidimensional: partial correlations implied by a one-factor model
       # Mean zero-order correlation (positive manifold), drawn once per network
       rbar <- runif_xoshiro(1, min = 0.25, max = 0.49)
+
       # Mean partial correlation implied by a unidimensional factor model
       # (van Bork et al., 2018; Waldorp & Marsman, 2021), which shrinks with
       # the number of nodes such that node strength (p - 1) * pbar < 1
       pbar <- rbar / (1 + (p - 2) * rbar)
+
       # Dispersion of the log weights does not depend on the number of nodes
-      # (5th and 95th quantiles of log-normal fits to unidimensional networks)
-      sdlog <- runif_xoshiro(1, min = 0.106, max = 0.277)
+      # Obtained from {latentFactoR} unidimensional structures
+      sdlog <- 0.05
+
       # Log-normal centered so that the expected weight is `pbar`
       weights <- exp(log(pbar) - sdlog^2 / 2 + rnorm_ziggurat(possible_edges) * sdlog)
-    }else{ # Multidimensional or small-world
+
+    }else{
+
+      # Multidimensional or small-world
       weights <- weibull_xoshiro(
         possible_edges, shape = params[["shape"]], scale = params[["scale"]]
       )
+
     }
 
     # Check for weights greater than the maximum weight

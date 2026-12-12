@@ -6,11 +6,17 @@
 #'
 #' @param data Numeric (length = n).
 #' A vector of continuous data with \emph{n} values.
+#' With 2 to 6 categories, the thresholds are on the standard normal scale, so
+#' \code{data} should be standardized (mean of 0 and standard deviation of 1),
+#' such as the columns of \code{data} from \code{\link{simulate_sbm}} or
+#' \code{\link{simulate_smallworld}} without skew.
 #' For matrices, use \code{apply}
 #'
 #' @param categories Numeric (length = 1).
-#' Number of categories to create.
-#' Between 2 and 6 categories can be used with skew
+#' Number of categories to create (a whole number of at least 2).
+#' Between 2 and 6 categories can be used with skew. With more than 6
+#' categories, the data are cut into equal-width intervals with
+#' \code{\link[base]{cut}} and \code{skew_value} is not applied
 #'
 #' @param skew_value Numeric (length = 1).
 #' Value of skew.

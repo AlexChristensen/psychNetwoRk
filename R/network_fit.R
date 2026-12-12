@@ -8,11 +8,11 @@
 #'
 #' \item root mean square error of approximation (RMSEA) with confidence intervals
 #'
-#' \item confirmatory fit index (CFI)
+#' \item comparative fit index (CFI)
 #'
 #' \item Tucker-Lewis index (TLI)
 #'
-#' \item standardized root mean residual (SRMR)
+#' \item standardized root mean square residual (SRMR)
 #'
 #' \item log-likelihood
 #'
@@ -23,7 +23,12 @@
 #' }
 #'
 #' @param network Matrix or data frame.
-#' A p by p square network matrix
+#' A p by p square, symmetric network matrix of partial correlations (e.g.,
+#' \code{parameters$network} from \code{\link{simulate_sbm}} or
+#' \code{\link{simulate_smallworld}}). Non-zero off-diagonal entries are the
+#' edges (free parameters) and zeros are constrained edges. The model-implied
+#' correlation matrix is obtained from the partial correlations, so the
+#' network must imply a positive definite correlation matrix
 #'
 #' @param n Numeric (length = 1).
 #' Sample size
@@ -40,7 +45,8 @@
 #' @return A named numeric vector (class \code{"pn_fit"}, with \code{print}
 #' and \code{summary} methods; indexing such as \code{fit["CFI"]} returns plain
 #' numbers) of traditional and likelihood-based fit
-#' indices. The vector always contains the following elements:
+#' indices. The vector contains the following elements (the RMSEA confidence
+#' interval elements are omitted when \code{ci = NULL}):
 #'
 #' \describe{
 #'
@@ -77,7 +83,7 @@
 #' \eqn{\geq} 0.95 indicate acceptable fit; can fall outside \eqn{[0, 1]}
 #' for severely misspecified models}
 #'
-#' \item{\code{SRMR}}{Standardized root mean residual: the root mean squared
+#' \item{\code{SRMR}}{Standardized root mean square residual: the root mean squared
 #' difference between the lower triangle elements (including the diagonal) of
 #' the model-implied and observed correlation matrices, following
 #' \pkg{lavaan}. Values \eqn{\leq} 0.08 indicate acceptable fit}

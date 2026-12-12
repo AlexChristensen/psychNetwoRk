@@ -45,10 +45,10 @@ shrink toward zero as the number of variables increases (Waldorp & Marsman,
 which is exact for equal loadings and keeps the mean node strength,
 \eqn{(p - 1)\bar{\rho}}, below one. Once per network, \eqn{\bar{r}} is drawn
 from \eqn{U(0.25, 0.49)} (the zero-order correlations of loadings between
-0.50 and 0.70) and \eqn{\sigma} (\code{sdlog}) from \eqn{U(0.106, 0.277)}
-(the 5th to 95th quantiles of log-normal fits to the partial correlations of
-unidimensional latent factor models, which do not depend on the number of
-variables). Absolute weights of all possible edges are then drawn from a
+0.50 and 0.70). The dispersion \eqn{\sigma} (\code{sdlog}) is fixed at
+0.05, obtained from the partial correlations of unidimensional structures
+simulated with \{latentFactoR\}, and does not depend on the number of
+variables. Absolute weights of all possible edges are then drawn from a
 log-normal distribution with expected value \eqn{\bar{\rho}},
 \eqn{\exp(\log\bar{\rho} - \sigma^2 / 2 + \sigma Z)} with
 \eqn{Z \sim N(0, 1)}. Weights are therefore always positive and become

@@ -30,13 +30,13 @@ extrapolate the model and give a warning.}
 
 \item{density}{Numeric (length = 1).
 Target edge density of the network after pruning the initial ring lattice.
-Controls the number of nearest neighbors \code{k} each node is connected
-to via \eqn{k = \mathrm{round}((\text{nodes} \times
+Controls the number of nearest neighbors \code{k} on each side of the
+ring (\code{neighbors}) via \eqn{k = \mathrm{round}((\text{nodes} \times
 \frac{\text{nodes}-1}{2} \times \text{density}) / \text{nodes})}, subject
-to a minimum of 2 and a maximum of
-\eqn{\lfloor (\text{nodes}-1)/2 \rfloor}. A ring lattice with
-\code{neighbors + 1} connections per node is first generated and then
-pruned to this density, introducing degree heterogeneity before rewiring.
+to a maximum of \eqn{\lfloor (\text{nodes}-1)/2 \rfloor} and a minimum of
+2. A ring lattice that connects each node to the \code{k + 1} nearest
+nodes on each side is first generated and then pruned to this density,
+introducing degree heterogeneity before rewiring.
 Must be between 0 and 1. A minimum density sufficient to maintain a
 connected graph is enforced; values below this threshold will produce an
 informative error.}
@@ -169,9 +169,10 @@ A list containing the parameters used to generate the data:
   \item \code{network} --- Population partial correlation matrix (the GGM
   edge weight matrix), with zeros for absent edges
   \item \code{density} --- Target edge density (as supplied)
-  \item \code{neighbors} --- Number of nearest neighbors \code{k} derived
-  from \code{nodes} and \code{density}; the initial ring lattice uses
-  \code{neighbors + 1} connections before pruning
+  \item \code{neighbors} --- Number of nearest neighbors \code{k} on each
+  side of the ring derived from \code{nodes} and \code{density}; the
+  initial ring lattice connects nodes within ring distance
+  \code{neighbors + 1} before pruning
   \item \code{rewire} --- Edge rewiring probability (as supplied)
   \item \code{negative_proportion} --- Proportion of negative edges,
   either as supplied or as sampled from the empirical distribution
@@ -233,9 +234,9 @@ A list containing the parameters used to generate the data:
 \description{
 Simulates data from a Gaussian Graphical Model (GGM) with a small-world
 network structure. The generative process proceeds in three stages. First,
-a ring lattice is constructed with \code{neighbors + 1} nearest-neighbor
-connections per node, where \code{neighbors} is derived from \code{nodes}
-and \code{density}. Second, the lattice is randomly pruned to the target
+a ring lattice is constructed in which each node is connected to the
+\code{neighbors + 1} nearest nodes on each side of the ring, where
+\code{neighbors} is derived from \code{nodes} and \code{density}. Second, the lattice is randomly pruned to the target
 \code{density}, introducing degree heterogeneity from the outset. Third,
 edges are rewired with probability \code{rewire}, where rewired edges are
 placed preferentially on node pairs with higher combined degree (degree-
@@ -256,9 +257,9 @@ See Details and Examples to get started.
 \details{
 \strong{Lattice generation and pruning}
 
-The generative process begins by constructing a ring lattice with
-\code{neighbors + 1} nearest-neighbor connections per node (each node is
-connected to the nodes within ring distance \code{neighbors + 1}). The
+The generative process begins by constructing a ring lattice in which each
+node is connected to the nodes within ring distance \code{neighbors + 1}
+(\code{neighbors + 1} nodes on each side of the ring). The
 \code{+1} overshoot ensures the lattice always has more edges than the
 target density, guaranteeing that pruning can proceed. The lattice is
 then randomly pruned to the target \code{density} by removing edges

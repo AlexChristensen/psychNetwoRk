@@ -5,7 +5,12 @@
 \alias{skew_tables}
 \title{Skew Tables}
 \format{
-A list (length = 5)
+A list (length = 5) with elements \code{two}, \code{three},
+\code{four}, \code{five}, and \code{six}. Each element is a numeric matrix
+of thresholds on the standard normal scale with one row per threshold
+(\code{categories - 1} rows) and one column per skew value from -2 to 2 in
+increments of 0.05 (81 columns named \code{"-2.00"} to \code{"2.00"}).
+Used internally by \code{\link{categorize}}
 }
 \usage{
 data(skew_tables)

@@ -27,10 +27,11 @@
 #' \code{seed} gives the same results (and does not change the random number
 #' stream of the R session). Defaults to \code{NULL} (random seed)
 #'
-#' @param bootstrap Boolean (length = 1). If \code{TRUE}, a randomly sampled residual from
-#' the SUR model fit is added to each predicted parameter, introducing
-#' empirically grounded variability suitable for use in simulation or
-#' bootstrapping contexts. Defaults to \code{FALSE}.
+#' @param bootstrap Boolean (length = 1). If \code{TRUE}, the shape and scale
+#' residuals of one randomly sampled empirical network from the SUR model fit
+#' are added to the predicted parameters, introducing empirically grounded
+#' variability suitable for use in simulation or bootstrapping contexts.
+#' Defaults to \code{FALSE}.
 #'
 #' @details
 #' The shape and scale parameters are predicted from two network descriptors
@@ -59,9 +60,8 @@
 #' rather than a substantive violation. Heteroskedasticity was detected in both
 #' the shape equation (Breusch-Pagan p < 0.001) and the scale equation
 #' (Breusch-Pagan p < 0.001); robust standard errors (HC3) were used for
-#' inference. Multicollinearity among predictors in the scale equation was
-#' negligible (VIF \eqn{\leq} 1.60); the shape equation contains only two
-#' predictors with no multicollinearity concern.
+#' inference. Both equations contain the same two predictors (\code{snr} and
+#' \code{rlp}), so multicollinearity is not a concern.
 #'
 #' \code{nodes} influences predicted shape and scale via \code{rlp}, and
 #' \code{snr} influences both parameters directly.
@@ -72,9 +72,11 @@
 #' values near 1 indicate approximately exponential edge weight distributions;
 #' values above 1 indicate a rising hazard (mode-bearing distribution).
 #'
-#' When \code{bootstrap = TRUE}, residuals are drawn via \code{shuffle()} --
-#' a random sampling without replacement -- from the empirical SUR residuals,
-#' preserving the observed marginal residual distribution.
+#' When \code{bootstrap = TRUE}, one of the 194 empirical networks is drawn at
+#' random and its shape and scale residuals are added to the predicted shape
+#' and scale. Drawing both residuals from the same network preserves the
+#' observed residual distributions and the correlation between the shape and
+#' scale residuals.
 #'
 #' @return A named numeric vector of length 2:
 #' \describe{
